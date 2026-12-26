@@ -1,0 +1,284 @@
+name: "Test: Corner Cases"
+
+on:
+  workflow_dispatch:
+    inputs:
+      large_log_mib:
+        description: "Size in MiB for the multi-range reverse-pagination step (3-20)"
+        type: number
+        default: 5
+      include_failing_job:
+        description: "Include a job that fails mid-way (tests failed, unrun, and if:always steps)"
+        type: boolean
+        default: true
+      include_timeout_job:
+        description: "Include a 1-minute timeout job (tests cancelled/timed_out presentation)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  formatting-and-ranges:
+    name: Formatting, ANSI, wrapping & large ranges
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Exercises: 16-color, bright, 256-color, 24-bit truecolor, text styles,
+      # background colors, and malformed/unclosed ANSI sequences.
+      - name: ANSI colors, styles & malformed escapes
+        run: |
+          python3 - <<'PY'
+          print("=== Standard & bright foreground / background ===")
+          for base in (30, 90, 40, 100):
+              row = " ".join(f"\033[{code}m {code} \033[0m" for code in range(base, base + 8))
+              print(row)
+
+          print("=== Text attributes ===")
+          attrs = [
+              (1, "bold"), (2, "dim"), (3, "italic"), (4, "underline"),
+              (7, "inverse"), (9, "strikethrough"),
+          ]
+          print(" ".join(f"\033[{c}m{name}\033[0m" for c, name in attrs))
+
+          print("=== 256-color palette sample ===")
+          for row in range(0, 256, 16):
+              print("".join(f"\033[38;5;{c}m{c:03d} \033[0m" for c in range(row, row + 16)))
+
+          print("=== 24-bit truecolor gradient ===")
+          grad = "".join(
+              f"\033[38;2;{i * 8};{255 - i * 8};{(i * 17) % 256}m#\033[0m"
+              for i in range(32)
+          )
+          print(grad)
+
+          print("=== Unclosed & malformed escapes (should not break subsequent lines) ===")
+          print("\033[31;1mUnclosed red bold line without reset")
+          print("Plain line right after unclosed escape")
+          print("Malformed CSI: \033[999munknown\033[0m | truncated ESC at end: \033[")
+          print("Line after truncated ESC")
+          PY
+
+      # Exercises: HTML escaping / XSS safety, entity column counting, Unicode,
+      # BOM stripping, leading/trailing spaces, blank lines, CR overwrites, and copy-paste.
+      - name: HTML escaping, Unicode, whitespace & copy-paste
+        run: |
+          python3 - <<'PY'
+          print("=== HTML / XSS literals (must render as plain text) ===")
+          print("<script>alert('xss')</script> <img src=x onerror=alert(1)>")
+          print("Entities & quotes: &amp; &lt;div&gt; &quot;double&quot; 'single' `backticks`")
+
+          print("=== Unicode, emojis, CJK, combining marks, BOM ===")
+          print("Emojis: 🚀 ✅ ❌ 🛑 ⏭️ 👨‍👩‍👧‍👦 🇺🇸")
+          print("CJK & RTL: 日本語テスト 中文测试 한국어 العربية")
+          print("Combining: e\u0301 a\u0308 n\u0303 | zero-width: a\u200bb")
+          print("\ufeffBOM-prefixed line (parser strips leading BOM)")
+
+          print("=== Whitespace, indentation, tabs & consecutive blank lines ===")
+          print("    4 leading spaces")
+          print("        8 leading spaces")
+          print("col1\tcol2\tcol3\t(tab-separated)")
+          print("")
+          print("   ")
+          print("")
+          print("Line after blank and whitespace-only lines")
+
+          print("=== Carriage return progress overwrites ===")
+          print("Downloading 10%\rDownloading 50%\rDownloading 100%")
+          print("CRLF line ending\r")
+
+          print("=== Copy-paste check (select & copy: no line numbers or hidden timestamps) ===")
+          print('{')
+          print('  "hello": "world",')
+          print('  "items": [1, 2, 3]')
+          print('}')
+          PY
+
+      # Exercises: GitHub Actions workflow commands (groups, annotations, secret masks).
+      - name: GitHub workflow commands
+        run: |
+          echo "::add-mask::SUPER_SECRET_TEST_TOKEN_12345"
+          echo "Masked value check: SUPER_SECRET_TEST_TOKEN_12345"
+          echo "::group::Collapsible group 1"
+          echo "Inside group 1 line A"
+          echo "Inside group 1 line B"
+          echo "::endgroup::"
+          echo "::notice title=Notice check::This is a GitHub Actions notice command"
+          echo "::warning title=Warning check::This is a GitHub Actions warning command"
+          echo "::debug::Debug command output"
+          echo "After workflow commands"
+
+      # Exercises: browser wrapping (gha-log-line--wrap), estimatedHeight accuracy,
+      # ResizeObserver re-wrap, and timestamp toggle re-wrap.
+      - name: Line wrapping & ultra-long lines
+        run: |
+          python3 - <<'PY'
+          def ruler(n):
+              parts = []
+              for i in range(0, n, 10):
+                  parts.append(f"{i:04d}......")
+              return "".join(parts)[:n]
+
+          for width in (40, 80, 120, 200, 500, 2000, 10000):
+              print(f"LEN={width:5d} | {ruler(width)} | END-{width}")
+
+          # Entities & ANSI spans across wrap boundaries (tests html_visible_columns).
+          print("ENTITIES  | " + ("&lt;tag&gt; " * 40))
+          print("ANSI-WRAP | " + "".join(f"\033[{31 + (i % 6)}mSEGMENT-{i:02d}-\033[0m" for i in range(40)))
+          PY
+
+      # Exercises: near-empty step log.
+      - name: Minimal output step
+        run: ":"
+
+      # Exercises: skipped presentation (static header, no toggle, no log).
+      - name: Skipped step
+        if: false
+        run: echo "This never runs"
+
+      # Exercises: continue-on-error failing command (outcome=failure, conclusion=success).
+      - name: Continue-on-error step
+        continue-on-error: true
+        run: |
+          echo "This step exits 1 with continue-on-error: true"
+          exit 1
+
+      # Exercises: single-range log just under the 2 MiB LOG_RANGE_BYTES threshold
+      # (front_range.complete == true, should NOT show the "↑ Prev" button).
+      - name: Under-2MiB log (~1.5 MiB, single range)
+        run: |
+          python3 - <<'PY'
+          target_bytes = int(1.5 * 1024 * 1024)
+          written = 0
+          line_no = 0
+          pad = "x" * 90
+          while written < target_bytes:
+              line_no += 1
+              line = f"UNDER2M {line_no:06d} | {pad}\n"
+              print(line, end="")
+              written += len(line)
+          print(f"UNDER2M FINAL | total_lines={line_no + 1} bytes~={written}")
+          PY
+
+      # Exercises: multi-range reverse pagination (>2 MiB).
+      # Initial load fetches the last 2 MiB and shows "↑ Prev".
+      # Sequential numbering lets you verify zero dropped or duplicated lines across
+      # every 2 MiB range boundary when clicking "↑ Prev" all the way to line 1.
+      - name: Multi-range large log (tests ↑ Prev & 2 MiB boundary stitching)
+        env:
+          LARGE_LOG_MIB: ${{ inputs.large_log_mib }}
+        run: |
+          python3 - <<'PY'
+          import os
+
+          mib = max(3, min(20, int(float(os.environ.get("LARGE_LOG_MIB", "5")))))
+          target_bytes = mib * 1024 * 1024
+          written = 0
+          line_no = 0
+          # Use varying line lengths so 2 MiB range boundaries land mid-line.
+          while written < target_bytes:
+              line_no += 1
+              pad_len = 70 + (line_no % 53)
+              marker = "\033[36m[1K]\033[0m " if line_no % 1000 == 0 else ""
+              line = f"RANGE {line_no:07d} | {marker}{'a' * pad_len} | END {line_no:07d}\n"
+              print(line, end="")
+              written += len(line)
+          print(f"RANGE FINAL | target_mib={mib} total_lines={line_no + 1} bytes~={written}")
+          PY
+
+  prioritizer-many-steps:
+    name: Prioritizer & sticky headers (15 steps)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Exercises: LogLoadPrioritizer (concurrency=2, opening a later collapsed step
+      # promotes it ahead of background loads), sticky step headers, ↑ Top / ↓ End,
+      # and scroll restoration across many steps.
+      - name: Bulk step 01
+        run: python3 -c "print('\n'.join(f'step 01 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 02
+        run: python3 -c "print('\n'.join(f'step 02 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 03
+        run: python3 -c "print('\n'.join(f'step 03 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 04
+        run: python3 -c "print('\n'.join(f'step 04 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 05
+        run: python3 -c "print('\n'.join(f'step 05 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 06
+        run: python3 -c "print('\n'.join(f'step 06 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 07
+        run: python3 -c "print('\n'.join(f'step 07 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 08
+        run: python3 -c "print('\n'.join(f'step 08 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 09
+        run: python3 -c "print('\n'.join(f'step 09 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 10
+        run: python3 -c "print('\n'.join(f'step 10 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 11
+        run: python3 -c "print('\n'.join(f'step 11 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 12
+        run: python3 -c "print('\n'.join(f'step 12 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 13
+        run: python3 -c "print('\n'.join(f'step 13 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 14
+        run: python3 -c "print('\n'.join(f'step 14 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+      - name: Bulk step 15 (click immediately after reload to test priority promotion)
+        run: python3 -c "print('\n'.join(f'step 15 line {i:04d} ' + 'x'*100 for i in range(1, 601)))"
+
+  failing-and-unrun-steps:
+    name: Failure, unrun & always steps
+    if: ${{ inputs.include_failing_job }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Exercises: passing step before failure (collapsed by default).
+      - name: Passing step before failure
+        run: |
+          echo "This step succeeded and should start collapsed."
+
+      # Exercises: failed step (expanded by default, initial priority load, red failure badge).
+      - name: Failing step (auto-expanded)
+        run: |
+          python3 - <<'PY'
+          import sys
+          for i in range(1, 41):
+              print(f"build line {i:02d}: compiling module_{i}.rs")
+          print("\033[1;31merror[E0308]: mismatched types (intentional test failure)\033[0m")
+          print("  --> src/example.rs:42:13")
+          print("   |")
+          print("42 |     let x: u32 = \"not a number\";")
+          print("   |                  ^^^^^^^^^^^^^^ expected `u32`, found `&str`")
+          sys.exit(1)
+          PY
+
+      # Exercises: step skipped because a previous step failed.
+      - name: Step skipped after failure
+        run: echo "Should not execute"
+
+      # Exercises: if: always() step running after a failure.
+      - name: Cleanup step (if always)
+        if: always()
+        run: |
+          echo "Cleanup ran despite earlier failure (should be collapsed by default)."
+
+  timed-out-job:
+    name: Timed-out / cancelled step
+    if: ${{ inputs.include_timeout_job }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Passing step before timeout
+        run: echo "About to hit the 1-minute job timeout..."
+
+      # Exercises: cancelled/timed_out presentation & auto-expanded failed/cancelled state.
+      - name: Step that hits 1-minute timeout
+        run: |
+          python3 -u - <<'PY'
+          import time
+          for i in range(1, 120):
+              print(f"timeout tick {i:03d}s — waiting for GitHub to cancel at 60s")
+              time.sleep(1)
+          PY
+
+      - name: Step after timeout
+        run: echo "Should not execute"
