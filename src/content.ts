@@ -145,20 +145,18 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
 }
 
 async function mountLogForPage(expectedUrl: string, generation: number): Promise<void> {
-  const [stepsElement, search, logContainer] = await Promise.all([
+  const [stepsElement, logContainer] = await Promise.all([
     waitForElement<HTMLElement>("[data-job-steps-url]"),
-    waitForElement<HTMLElement>(".js-check-run-search"),
     waitForElement<HTMLElement>(".js-full-logs-container"),
   ]);
   const stepsUrl = stepsElement?.getAttribute("data-job-steps-url");
   if (!stepsElement || !stepsUrl) throw new Error("Unable to find GitHub Actions steps URL");
-  if (!search) throw new Error("Unable to find GitHub Actions log search");
   if (!logContainer) throw new Error("Unable to find GitHub Actions log container");
   if (generation !== navigationGeneration || currentNavigationHref() !== expectedUrl) return;
 
   // Subscribe to the steps element's live channels before mounting starts fetches.
   const liveStream = createJobLiveStream(stepsElement);
-  disposeActiveJobLog = mountJobLogApp(search, logContainer, stepsUrl, liveStream);
+  disposeActiveJobLog = mountJobLogApp(logContainer, stepsUrl, liveStream);
 }
 
 async function handleNavigation(url: URL): Promise<void> {

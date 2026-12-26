@@ -31,8 +31,8 @@ const stubAppPlugin = {
         export function prepareScrollRestoration() {
           return globalThis.GHAPlusPlusReactApp.prepareScrollRestoration();
         }
-        export function mountJobLogApp(search, logContainer, stepsUrl, liveStream) {
-          globalThis.GHAPlusPlusReactApp.mount(search, logContainer, stepsUrl, liveStream);
+        export function mountJobLogApp(logContainer, stepsUrl, liveStream) {
+          globalThis.GHAPlusPlusReactApp.mount(logContainer, stepsUrl, liveStream);
           return () => {
             liveStream?.close();
             globalThis.GHAPlusPlusReactApp.unmount();
@@ -330,7 +330,6 @@ test("content script subscribes directly on steps element, routes events, and sk
       "data-job-status": jobStatus,
       "data-channel": `${checkRunTopic} ${actionsTopic}`,
     });
-    const searchEl = {};
     const containerEl = {};
     const socketLink = socketHref
       ? {
@@ -380,7 +379,6 @@ test("content script subscribes directly on steps element, routes events, and sk
         },
         querySelector(selector) {
           if (selector === "[data-job-steps-url]") return stepsEl;
-          if (selector === ".js-check-run-search") return searchEl;
           if (selector === ".js-full-logs-container") return containerEl;
           return null;
         },
@@ -399,8 +397,8 @@ test("content script subscribes directly on steps element, routes events, and sk
         prepareScrollRestoration() {
           prepared += 1;
         },
-        mount(search, logContainer, stepsUrl, liveStream) {
-          mounts.push({ search, logContainer, stepsUrl, liveStream });
+        mount(logContainer, stepsUrl, liveStream) {
+          mounts.push({ logContainer, stepsUrl, liveStream });
         },
         unmount() {
           unmounts += 1;
