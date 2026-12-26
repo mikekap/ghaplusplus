@@ -32,12 +32,7 @@
     },
     {
       "matches": ["https://github.com/*"],
-      "js": [
-        "dist/vendor/react.js",
-        "dist/vendor/react-dom.js",
-        "dist/app.js",
-        "dist/content.js"
-      ],
+      "js": ["dist/content.js"],
       "run_at": "document_start"
     }
   ],
