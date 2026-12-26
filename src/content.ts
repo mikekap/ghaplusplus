@@ -8,7 +8,6 @@ import { mountJobLogApp, prepareScrollRestoration } from "./app/index";
 import { getViewerEnabled, onViewerEnabledChanged } from "./shared/settings";
 
 const JOB_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/\d+\/?$/;
-const COMPLETION_CLOSE_DELAY_MS = 2_000;
 let disposeActiveJobLog: (() => void) | null = null;
 let navigationGeneration = 0;
 
@@ -88,15 +87,19 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
   if (!actionsTopic) return null;
   const checkRunTopic = topics.find((topic) => topic.name.startsWith("check_runs:"));
 
-  const client = new AliveClient(socketUrl, socketLink.getAttribute("data-refresh-url"));
   const stepsChangedListeners = new Set<() => void>();
   const stepLogListeners = new Map<string, Set<(event: GitHubLiveLogEvent) => void>>();
-  let completionCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
 
   const emitStepsChanged = (): void => {
     for (const listener of [...stepsChangedListeners]) listener();
   };
+
+  const client = new AliveClient(
+    socketUrl,
+    socketLink.getAttribute("data-refresh-url"),
+    emitStepsChanged,
+  );
 
   const stream: LiveLogStream = {
     subscribeStepsChanged(listener, signal) {
@@ -127,17 +130,12 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
     close() {
       if (closed) return;
       closed = true;
-      if (completionCloseTimer !== null) {
-        clearTimeout(completionCloseTimer);
-        completionCloseTimer = null;
-      }
       client.close();
       stepsChangedListeners.clear();
       stepLogListeners.clear();
     },
   };
 
-  client.onReconnect(emitStepsChanged);
   client.subscribe(actionsTopic, (raw) => {
     const data = raw as { kind?: number; data?: unknown } | null;
     if (data?.kind === 1) {
@@ -151,15 +149,9 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
   });
   if (checkRunTopic) {
     client.subscribe(checkRunTopic, (raw) => {
-      const data = raw as { status?: string } | null;
-      if (data?.status !== "completed") return;
+      if ((raw as { status?: string } | null)?.status !== "completed") return;
       emitStepsChanged();
-      if (completionCloseTimer === null) {
-        completionCloseTimer = setTimeout(() => {
-          completionCloseTimer = null;
-          stream.close();
-        }, COMPLETION_CLOSE_DELAY_MS);
-      }
+      stream.close();
     });
   }
 

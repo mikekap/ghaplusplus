@@ -61,6 +61,7 @@ const bundlesReady = Promise.all([buildAliveSource(), buildContentScript()]).the
 );
 
 class FakeWebSocket {
+  static OPEN = 1;
   sent = [];
   closedWith = null;
   readyState = 0;
@@ -135,7 +136,6 @@ function createFakeClock() {
 function createAliveHarness(aliveSource, { fetch } = {}) {
   const clock = createFakeClock();
   const sockets = [];
-  const windowObj = new EventTarget();
   class TrackedWebSocket extends FakeWebSocket {
     constructor(url) {
       super(url);
@@ -147,7 +147,6 @@ function createAliveHarness(aliveSource, { fetch } = {}) {
   const fn = new Function(
     "module",
     "exports",
-    "window",
     "location",
     "WebSocket",
     "fetch",
@@ -160,7 +159,6 @@ function createAliveHarness(aliveSource, { fetch } = {}) {
   fn(
     mod,
     mod.exports,
-    windowObj,
     { origin: "https://github.com" },
     TrackedWebSocket,
     fetch ?? (async () => { throw new Error("unexpected fetch"); }),
@@ -169,7 +167,7 @@ function createAliveHarness(aliveSource, { fetch } = {}) {
     { now: clock.now },
     Object.assign(Object.create(Math), { random: () => 0 }),
   );
-  return { alive: mod.exports, sockets, clock, window: windowObj };
+  return { alive: mod.exports, sockets, clock };
 }
 
 function makeFakeElement(attrs = {}) {
@@ -204,11 +202,10 @@ test("AliveClient subscribes, tracks offsets, and routes channel messages", asyn
     "wss://alive.github.com/_sockets/u/42/ws?session=init",
     "/_alive",
   );
-  const ac = new AbortController();
   const receivedA = [];
   const receivedB = [];
-  client.subscribe(topicA, (data) => receivedA.push(data), ac.signal);
-  client.subscribe(topicB, (data) => receivedB.push(data), ac.signal);
+  client.subscribe(topicA, (data) => receivedA.push(data));
+  client.subscribe(topicB, (data) => receivedB.push(data));
 
   assert.equal(sockets.length, 1);
   const ws = sockets[0];
@@ -233,10 +230,6 @@ test("AliveClient subscribes, tracks offsets, and routes channel messages", asyn
   assert.deepEqual(receivedA, [{ kind: 0, n: 1 }]);
   assert.deepEqual(receivedB, [{ status: "in_progress" }]);
 
-  ac.abort();
-  ws.emitMessage({ e: "msg", ch: topicA.name, off: "103-0", data: { kind: 0, n: 2 } });
-  assert.equal(receivedA.length, 1, "aborted listener stops receiving events");
-
   client.close();
   assert.equal(ws.closedWith.code, 1000);
 });
@@ -256,21 +249,21 @@ test("AliveClient refreshes URL via POST /_alive on expired token and preserves 
   });
   const topic = alive.parseAliveTopic(signTopic("actions_results:run1:job1"));
 
+  let reconnects = 0;
   const client = new alive.AliveClient(
     "wss://alive.github.com/_sockets/u/42/ws?session=stale",
     "/_alive",
+    () => {
+      reconnects += 1;
+    },
   );
   client.subscribe(topic, () => {});
-  let reconnects = 0;
-  client.onReconnect(() => {
-    reconnects += 1;
-  });
 
   // First socket fails before opening (expired <head> session).
   assert.equal(sockets.length, 1);
   sockets[0].emitClose(1006);
 
-  await clock.advance(200);
+  await clock.advance(1_000);
   assert.equal(refreshCalls.length, 1);
   assert.equal(refreshCalls[0].url, "https://github.com/_alive");
   assert.equal(refreshCalls[0].init.method, "POST");
@@ -286,7 +279,7 @@ test("AliveClient refreshes URL via POST /_alive on expired token and preserves 
 
   // Policy violation (1008) forces a refresh and resubscribes with saved offset 205-0.
   ws2.emitClose(1008, "Session expired");
-  await clock.advance(200);
+  await clock.advance(1_000);
   assert.equal(refreshCalls.length, 2);
   assert.equal(sockets.length, 3);
   const ws3 = sockets[2];
@@ -518,7 +511,5 @@ test("content script subscribes directly on steps element, routes events, and sk
     data: { status: "completed", conclusion: "success" },
   });
   assert.equal(stepsChanged, 2);
-  assert.equal(ws.closedWith, null, "grace period allows trailing messages");
-  await live.clock.advance(2_000);
   assert.deepEqual(ws.closedWith, { code: 1000, reason: "" });
 });
