@@ -20,51 +20,6 @@ interface GitHubLiveLogEvent {
   lines: GitHubLiveLogLine[];
 }
 
-interface GitHubSocketTopic {
-  name: string;
-  signed: string;
-  offset: string | number;
-}
-
-interface SubscribeLiveBrokerMessage {
-  type: "gha-plusplus-subscribe-step-log";
-  stepId: string;
-}
-
-interface RequestViewerEnabledMessage {
-  type: "gha-plusplus-request-viewer-enabled";
-}
-
-interface ViewerEnabledMessage {
-  type: "gha-plusplus-viewer-enabled";
-  enabled: boolean;
-}
-
-interface LiveBridgeReadyMessage {
-  type: "gha-plusplus-live-bridge-ready";
-}
-
-interface LiveStepLogEvent {
-  type: "gha-plusplus-step-log";
-  event: GitHubLiveLogEvent;
-}
-
-interface LiveStepsChangedEvent {
-  type: "gha-plusplus-steps-changed";
-  channel: string;
-}
-
-type LiveBrokerEvent = LiveStepLogEvent | LiveStepsChangedEvent;
-
-interface GitHubSocketEvent {
-  channel: string;
-  type: "message" | "presence";
-  data: {
-    kind?: number;
-    data?: unknown;
-  };
-}
-
 interface RenderedChunk {
   html: string;
   rows: number;

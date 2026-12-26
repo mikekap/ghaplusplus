@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import type { LiveLogStream } from "./alive-client";
 import { JobLogApp } from "./JobLogApp";
 import appStyles from "./styles.css";
 import { LogViewClient } from "./worker-client";
@@ -73,6 +74,7 @@ export function mountJobLogApp(
   search: HTMLElement,
   logContainer: HTMLElement,
   stepsUrl: string,
+  liveStream: LiveLogStream | null,
 ): () => void {
   const host = document.createElement("div");
   let scrollRestorationFloor: HTMLStyleElement | null =
@@ -102,6 +104,7 @@ export function mountJobLogApp(
   root.render(
     <JobLogApp
       stepsUrl={stepsUrl}
+      liveStream={liveStream}
       actions={search}
       host={host}
       onInitialLogsReady={removeScrollRestorationFloor}
@@ -112,6 +115,7 @@ export function mountJobLogApp(
   observer.observe(host);
 
   return () => {
+    liveStream?.close();
     removeScrollRestorationFloor();
     observer.disconnect();
     disposeStickyToolbar();

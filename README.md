@@ -75,26 +75,26 @@ The archive contains the manifest, icons, HTML, and compiled JavaScript/WASM.
 
 | File | Responsibility |
 | --- | --- |
-| `src/content.ts` | Detects GitHub job pages and mounts the app. |
-| `src/app.ts` | React UI, load prioritization, DOM-owning log clients, status refreshes, and following. |
-| `src/live-bridge.ts` | Runs in GitHub's main world, captures SharedWorker configuration, and subscribes through its own port to live Actions events. |
+| `src/content.ts` | Detects GitHub job pages, reads live socket config, and mounts the app. |
+| `src/app/` | React UI, load prioritization, DOM-owning log clients, status refreshes, and following. |
+| `src/app/alive-client.ts` | Direct WebSocket client for GitHub's Alive service, scoped to active jobs. |
 | `src/worker-host.ts` | Relays messages through an extension iframe to a dedicated log worker. |
 | `src/log-worker.ts` | Coordinates fetching, Rust log sources and views, and batched render updates. |
 | `src/log-protocol.d.ts` | Shared TypeScript message definitions. |
-| `wasm/src/lib.rs` | Log fetching, parsing, live-line deduplication, and HTML rendering. |
+| `wasm/src/` | Log fetching, parsing, live-line deduplication, and HTML rendering. |
 
 Completed logs are fetched in ranges. Running steps use GitHub's JSON backscroll
-endpoint and receive live lines through the page bridge. Step-change events
-trigger a metadata refresh while retaining existing log views.
+endpoint and receive live lines directly over a WebSocket to `wss://alive.github.com`
+using the page's signed socket URL and `actions_results` channel token. Step-change
+events trigger a metadata refresh while retaining existing log views.
 
-The live bridge creates another connection to GitHub's existing SharedWorker
-using the same script and name. It forwards GitHub's `connect` command followed
-by an `actions_results` subscription on its own port. Live messages pass through
-the app and extension iframe to the Rust-backed worker.
+The Alive WebSocket is opened only on job pages that are not yet completed,
+refreshes expired session URLs via `POST /_alive`, preserves offsets across
+reconnects, and closes automatically once the job finishes or when navigating
+away. No `MAIN`-world content script or `SharedWorker` monkey-patching is used.
 
-The popup and options toggle control both the viewer and live bridge. Open
-GitHub pages reload when the setting changes; disabled pages do not create a
-broker connection or subscribe to live updates.
+The popup and options toggle control the viewer. Open GitHub pages reload when
+the setting changes; disabled pages do not mount the viewer or open a WebSocket.
 
 Historical protocol investigation is in [LIVE-SOCKET.md](LIVE-SOCKET.md).
 

@@ -187,17 +187,27 @@ push live state changes for the Actions job page and other GitHub UI state.
 ## Implications for GHA++
 
 - A page-target network observer may not see the socket because its owner is a
-  separate SharedWorker target.
+  separate SharedWorker target (unless `localStorage.bypassSharedWorker = "true"`
+  is set).
 - The SharedWorker can survive GitHub soft navigations and can be shared by
   multiple same-origin tabs. Its lifetime does not necessarily match one
   Actions document.
-- The stable integration points visible to the page are the two `<link>`
-  elements and GitHub's DOM/event behavior. The signed socket and channel
-  formats are internal, ephemeral implementation details.
-- Connecting directly to Alive would require GitHub-issued signed session and
-  channel tokens. GHA++ should not persist or publish those values.
-- The page supplies `/_alive` as the endpoint for refreshing an expired socket
-  URL.
+- The `<link rel="shared-web-socket">` element in `<head>` and the signed
+  `data-channel` attribute on `<check-steps>` are readable directly from an
+  isolated content script without `world: "MAIN"` injection or monkey-patching
+  `window.SharedWorker`.
+- The Alive wire protocol uses JSON text frames:
+  - Subscribe: `{"subscribe": {"<signed-channel>": "<offset-or-empty>"}}`
+  - Unsubscribe: `{"unsubscribe": ["<signed-channel>"]}`
+  - Server ack: `{"e": "ack", "off": "<offset>", "health": true}`
+  - Server message: `{"e": "msg", "ch": "<channel-name>", "off": "<offset>", "data": ...}`
+- Expired or stale socket URLs are refreshed via `POST /_alive` with
+  `mode: "same-origin"` and header `GitHub-Verified-Fetch: true`, which returns
+  a fresh signed `wss://alive.github.com/...` URL as plain text.
+- GHA++ connects directly to Alive from the isolated content script (with
+  `shared=false` and a distinct `p=<id>.<count>` parameter) only while viewing
+  a non-completed Actions job, and closes the socket once the job completes or
+  on navigation. GHA++ never persists or logs signed tokens.
 
 ## Security note
 

@@ -1,3 +1,4 @@
+import { AliveJobClient, extractJobLiveConfig } from "./app/alive-client";
 import { mountJobLogApp, prepareScrollRestoration } from "./app/index";
 import { getViewerEnabled, onViewerEnabledChanged } from "./shared/settings";
 
@@ -7,23 +8,6 @@ let navigationGeneration = 0;
 
 type NavigationCallback = (url: URL) => Promise<void>;
 type WindowWithNavigation = Window & { navigation?: EventTarget };
-
-const enabled = getViewerEnabled();
-
-function sendViewerEnabled(): void {
-  void enabled.then((isEnabled) => {
-    window.postMessage(
-      { type: "gha-plusplus-viewer-enabled", enabled: isEnabled } satisfies ViewerEnabledMessage,
-      location.origin,
-    );
-  });
-}
-
-window.addEventListener("message", (event: MessageEvent<RequestViewerEnabledMessage>) => {
-  if (event.source !== window || event.origin !== location.origin) return;
-  if (event.data?.type === "gha-plusplus-request-viewer-enabled") sendViewerEnabled();
-});
-sendViewerEnabled();
 
 function currentNavigationHref(): string {
   const hashIndex = location.href.indexOf("#");
@@ -89,12 +73,15 @@ async function mountLogForPage(expectedUrl: string, generation: number): Promise
     waitForElement<HTMLElement>(".js-full-logs-container"),
   ]);
   const stepsUrl = stepsElement?.getAttribute("data-job-steps-url");
-  if (!stepsUrl) throw new Error("Unable to find GitHub Actions steps URL");
+  if (!stepsElement || !stepsUrl) throw new Error("Unable to find GitHub Actions steps URL");
   if (!search) throw new Error("Unable to find GitHub Actions log search");
   if (!logContainer) throw new Error("Unable to find GitHub Actions log container");
   if (generation !== navigationGeneration || currentNavigationHref() !== expectedUrl) return;
 
-  disposeActiveJobLog = mountJobLogApp(search, logContainer, stepsUrl);
+  // Capture GitHub's signed socket URL and channels before mounting replaces its markup.
+  const liveConfig = extractJobLiveConfig(document, stepsElement);
+  const liveStream = liveConfig ? new AliveJobClient(liveConfig) : null;
+  disposeActiveJobLog = mountJobLogApp(search, logContainer, stepsUrl, liveStream);
 }
 
 async function handleNavigation(url: URL): Promise<void> {
@@ -105,18 +92,11 @@ async function handleNavigation(url: URL): Promise<void> {
   await mountLogForPage(url.href, generation);
 }
 
-// Capture GitHub's socket topics before mounting replaces its log markup.
-const handleBridgeReady = (event: MessageEvent<LiveBridgeReadyMessage>): void => {
-  if (event.source !== window || event.origin !== location.origin) return;
-  if (event.data?.type !== "gha-plusplus-live-bridge-ready") return;
-  window.removeEventListener("message", handleBridgeReady);
-  void enabled.then((isEnabled) => {
-    if (!isEnabled) return;
-    prepareScrollRestoration();
-    onNavigation(handleNavigation);
-  });
-};
-window.addEventListener("message", handleBridgeReady);
+void getViewerEnabled().then((isEnabled) => {
+  if (!isEnabled) return;
+  prepareScrollRestoration();
+  onNavigation(handleNavigation);
+});
 onViewerEnabledChanged(() => {
   location.reload();
 });

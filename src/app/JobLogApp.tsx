@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { LiveLogStream } from "./alive-client";
 import { LogLoadPrioritizer } from "./prioritizer";
 import {
   isCollapsedByDefault,
@@ -18,6 +19,7 @@ type JobLogState =
 
 export interface JobLogAppProps {
   stepsUrl: string;
+  liveStream: LiveLogStream | null;
   actions: HTMLElement;
   host: HTMLElement;
   onInitialLogsReady: () => void;
@@ -25,6 +27,7 @@ export interface JobLogAppProps {
 
 export function JobLogApp({
   stepsUrl,
+  liveStream,
   actions,
   host,
   onInitialLogsReady,
@@ -115,7 +118,7 @@ export function JobLogApp({
         const source = new LogSourceClient(
           step,
           new URL(stepsUrl, location.origin).href,
-          live,
+          live ? liveStream : null,
           signal,
         );
         const logView = new LogViewClient(
@@ -156,18 +159,15 @@ export function JobLogApp({
       }
     }
 
-    const handleStepsChanged = (event: MessageEvent<LiveBrokerEvent>): void => {
-      if (event.source !== window || event.origin !== location.origin) return;
-      if (event.data?.type !== "gha-plusplus-steps-changed") return;
+    liveStream?.subscribeStepsChanged(() => {
       void refreshSteps();
-    };
-    window.addEventListener("message", handleStepsChanged, { signal });
+    }, signal);
     setState({ status: "loading" });
     void refreshSteps();
     return () => {
       controller.abort();
     };
-  }, [host, stepsUrl]);
+  }, [host, liveStream, stepsUrl]);
 
   let body: ReactNode;
   if (state.status === "loading") {
