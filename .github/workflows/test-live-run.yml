@@ -1,0 +1,128 @@
+name: "Test: Live Run"
+
+on:
+  workflow_dispatch:
+    inputs:
+      stream_seconds:
+        description: "Duration (seconds) for the steady live-streaming step (5-300)"
+        type: number
+        default: 60
+      silent_seconds:
+        description: "Duration (seconds) the silent-start step stays quiet before logging (0-120)"
+        type: number
+        default: 15
+      include_companion_job:
+        description: "Run a fast companion job for testing SPA navigation between jobs"
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  live-stream:
+    name: Live streaming & transitions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Exercises: already-completed collapsed step present when opening a live job.
+      - name: Completed setup step
+        run: |
+          echo "Setup complete — this step should already be collapsed when you open the job."
+          printf '\033[32mGreen status line\033[0m\n'
+
+      # Exercises: /backscroll initial fetch (>1 chunk of 200 rows), non-1 line numbers,
+      # live-line deduplication on handoff, Follow mode, ANSI + wrapping while streaming,
+      # and toggling timestamps during live output.
+      - name: Pre-populated backscroll + steady stream
+        env:
+          STREAM_SECONDS: ${{ inputs.stream_seconds }}
+        run: |
+          python3 -u - <<'PY'
+          import os, sys, time
+
+          duration = max(5, min(300, int(float(os.environ.get("STREAM_SECONDS", "60")))))
+
+          # Immediate burst so opening the job mid-step exercises /backscroll + >200-row chunks.
+          for i in range(1, 351):
+              color = 31 + (i % 6)
+              print(f"BACKSCROLL {i:04d} | \033[{color}minitial pre-populated line\033[0m")
+
+          print("--- End of initial burst; beginning steady 1 line/sec live stream ---")
+          for sec in range(1, duration + 1):
+              if sec % 10 == 0:
+                  # Periodically emit a long wrapped line + ANSI + HTML-like characters.
+                  payload = "W" * 180
+                  print(
+                      f"LIVE {sec:03d}/{duration:03d} | "
+                      f"\033[1;36m<wrap-check & long-line>\033[0m {payload} END-{sec:03d}"
+                  )
+              elif sec % 5 == 0:
+                  print(f"LIVE {sec:03d}/{duration:03d} | \033[33mcheckpoint\033[0m (test Follow / resize / timestamps)")
+              else:
+                  print(f"LIVE {sec:03d}/{duration:03d} | tick at {time.strftime('%H:%M:%S', time.gmtime())}Z")
+              time.sleep(1)
+          print("Steady stream finished.")
+          PY
+
+      # Exercises: queued -> in_progress transition with zero initial output
+      # ("In progress — waiting for log output."), followed by first live lines arriving.
+      - name: Silent start then output
+        env:
+          SILENT_SECONDS: ${{ inputs.silent_seconds }}
+        run: |
+          python3 -u - <<'PY'
+          import os, time
+
+          silent = max(0, min(120, int(float(os.environ.get("SILENT_SECONDS", "15")))))
+          time.sleep(silent)
+          for i in range(1, 11):
+              print(f"AFTER-SILENCE {i:02d}/10 | appeared after {silent}s of quiet execution")
+              time.sleep(0.5)
+          PY
+
+      # Exercises: 8ms render debounce, changedChunks splice diffing, and repeated
+      # 200-row chunk creation under rapid live bursts.
+      - name: Live burst stress
+        run: |
+          python3 -u - <<'PY'
+          import time
+
+          line_no = 0
+          for burst in range(1, 7):
+              for i in range(1, 251):
+                  line_no += 1
+                  print(f"BURST {burst}/6 | line {line_no:04d} | \033[35mchunk-splice stress payload\033[0m")
+              time.sleep(1)
+          PY
+
+      # Exercises: step staying queued through earlier steps, transitioning live,
+      # and final job completion (Follow should automatically disengage).
+      - name: Final trailing step
+        run: |
+          python3 -u - <<'PY'
+          import time
+
+          for i in range(1, 6):
+              print(f"FINAL {i}/5 | wrapping up live run test")
+              time.sleep(0.5)
+          PY
+
+  navigation-companion:
+    name: Completed companion (SPA nav test)
+    if: ${{ inputs.include_companion_job }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Exercises: navigating via GitHub sidebar between a live job and a completed job
+      # without leaking workers, listeners, or stale socket subscriptions.
+      - name: Quick step 1
+        run: |
+          for i in $(seq 1 50); do
+            echo "Companion step 1 line $i"
+          done
+
+      - name: Quick step 2
+        run: |
+          for i in $(seq 1 50); do
+            printf 'Companion step 2 line %d \033[34m(click back to Live streaming job to test SPA navigation)\033[0m\n' "$i"
+          done
