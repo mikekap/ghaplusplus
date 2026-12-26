@@ -1,3 +1,4 @@
+import type { LiveLogStream } from "./alive-client";
 import type { LogLoadPrioritizer, ScheduledLogLoad } from "./prioritizer";
 
 const WORKER_HOST_URL = chrome.runtime.getURL("worker-host.html");
@@ -7,28 +8,6 @@ const MIN_WRAP_COLUMNS = 40;
 const GUTTER_COLUMNS = 12;
 const TIMESTAMP_COLUMNS = 25;
 const HORIZONTAL_PADDING_PX = 24;
-
-const liveLogSubscribers = new Map<string, (event: GitHubLiveLogEvent) => void>();
-
-window.addEventListener("message", (event: MessageEvent<LiveBrokerEvent>) => {
-  if (event.data?.type !== "gha-plusplus-step-log") return;
-  const log = event.data.event;
-  liveLogSubscribers.get(log.stepId)?.(log);
-});
-
-export function subscribeLiveLog(
-  stepId: string,
-  subscriber: (event: GitHubLiveLogEvent) => void,
-  signal: AbortSignal,
-): void {
-  liveLogSubscribers.set(stepId, subscriber);
-  const message = {
-    type: "gha-plusplus-subscribe-step-log",
-    stepId,
-  } satisfies SubscribeLiveBrokerMessage;
-  window.postMessage(message, location.origin);
-  signal.addEventListener("abort", () => liveLogSubscribers.delete(stepId), { once: true });
-}
 
 /** The message-port handle for one worker LogView. */
 export class WorkerLogViewClient {
@@ -134,7 +113,7 @@ export class LogSourceClient {
   constructor(
     private readonly step: GitHubJobStep,
     private readonly stepsUrl: string,
-    private readonly live: boolean,
+    private readonly liveStream: LiveLogStream | null,
     private readonly signal: AbortSignal,
   ) {
     this.hostReady = this.createHost();
@@ -163,8 +142,8 @@ export class LogSourceClient {
             } satisfies InitializeLogSourceMessage,
             WORKER_HOST_ORIGIN,
           );
-          if (this.live && this.step.id) {
-            subscribeLiveLog(
+          if (this.liveStream && this.step.id) {
+            this.liveStream.subscribeStepLog(
               this.step.id,
               (event) => {
                 hostWindow.postMessage(

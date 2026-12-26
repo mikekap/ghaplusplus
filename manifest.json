@@ -26,12 +26,6 @@
   "content_scripts": [
     {
       "matches": ["https://github.com/*"],
-      "js": ["dist/live-bridge.js"],
-      "run_at": "document_start",
-      "world": "MAIN"
-    },
-    {
-      "matches": ["https://github.com/*"],
       "js": ["dist/content.js"],
       "run_at": "document_start"
     }

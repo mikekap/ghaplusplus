@@ -19,7 +19,7 @@ const sharedOptions = {
 const configs = [
   {
     ...sharedOptions,
-    entryPoints: ["src/content.ts", "src/live-bridge.ts"],
+    entryPoints: ["src/content.ts"],
     format: "iife",
     outdir: "dist",
   },

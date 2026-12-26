@@ -1,29 +1,20 @@
+import {
+  AliveClient,
+  parseAliveTopic,
+  type AliveTopic,
+  type LiveLogStream,
+} from "./app/alive-client";
 import { mountJobLogApp, prepareScrollRestoration } from "./app/index";
 import { getViewerEnabled, onViewerEnabledChanged } from "./shared/settings";
 
 const JOB_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/\d+\/?$/;
+const ACTIONS_RESULTS_STEP_LOG = 0;
+const ACTIONS_RESULTS_STEPS_CHANGED = 1;
 let disposeActiveJobLog: (() => void) | null = null;
 let navigationGeneration = 0;
 
 type NavigationCallback = (url: URL) => Promise<void>;
 type WindowWithNavigation = Window & { navigation?: EventTarget };
-
-const enabled = getViewerEnabled();
-
-function sendViewerEnabled(): void {
-  void enabled.then((isEnabled) => {
-    window.postMessage(
-      { type: "gha-plusplus-viewer-enabled", enabled: isEnabled } satisfies ViewerEnabledMessage,
-      location.origin,
-    );
-  });
-}
-
-window.addEventListener("message", (event: MessageEvent<RequestViewerEnabledMessage>) => {
-  if (event.source !== window || event.origin !== location.origin) return;
-  if (event.data?.type === "gha-plusplus-request-viewer-enabled") sendViewerEnabled();
-});
-sendViewerEnabled();
 
 function currentNavigationHref(): string {
   const hashIndex = location.href.indexOf("#");
@@ -82,6 +73,77 @@ function onNavigation(callback: NavigationCallback): void {
   schedule();
 }
 
+function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
+  if (stepsElement.getAttribute("data-job-status") === "completed") return null;
+
+  const socketLink = document.head?.querySelector<HTMLLinkElement>('link[rel="shared-web-socket"]');
+  const socketUrl = socketLink?.href;
+  const refreshUrl = socketLink?.getAttribute("data-refresh-url");
+  if (!socketUrl || !/^wss?:\/\//i.test(socketUrl) || !refreshUrl) return null;
+
+  const topics = (stepsElement.getAttribute("data-channel") ?? "")
+    .trim()
+    .split(/\s+/)
+    .map(parseAliveTopic)
+    .filter((topic): topic is AliveTopic => topic !== null);
+  const actionsTopic = topics.find((topic) => topic.name.startsWith("actions_results:"));
+  const checkRunTopic = topics.find((topic) => topic.name.startsWith("check_runs:"));
+  if (!actionsTopic || !checkRunTopic) return null;
+
+  let stepsChangedListener: (() => void) | null = null;
+  const stepLogListeners = new Map<string, (event: GitHubLiveLogEvent) => void>();
+  let closed = false;
+
+  const emitStepsChanged = (): void => {
+    stepsChangedListener?.();
+  };
+
+  const client = new AliveClient(socketUrl, refreshUrl, emitStepsChanged);
+
+  const stream: LiveLogStream = {
+    subscribeStepsChanged(listener, signal) {
+      if (closed || signal.aborted) return;
+      stepsChangedListener = listener;
+      signal.addEventListener(
+        "abort",
+        () => {
+          if (stepsChangedListener === listener) stepsChangedListener = null;
+        },
+        { once: true },
+      );
+    },
+    subscribeStepLog(stepId, listener, signal) {
+      if (closed || signal.aborted) return;
+      stepLogListeners.set(stepId, listener);
+      signal.addEventListener("abort", () => stepLogListeners.delete(stepId), { once: true });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      client.close();
+      stepsChangedListener = null;
+      stepLogListeners.clear();
+    },
+  };
+
+  client.subscribe(actionsTopic, (raw) => {
+    const data = raw as { kind?: number; data?: unknown } | null;
+    if (data?.kind === ACTIONS_RESULTS_STEPS_CHANGED) {
+      emitStepsChanged();
+    } else if (data?.kind === ACTIONS_RESULTS_STEP_LOG && data.data) {
+      const log = data.data as GitHubLiveLogEvent;
+      stepLogListeners.get(log.stepId)?.(log);
+    }
+  });
+  client.subscribe(checkRunTopic, (raw) => {
+    if ((raw as { status?: string } | null)?.status !== "completed") return;
+    emitStepsChanged();
+    stream.close();
+  });
+
+  return stream;
+}
+
 async function mountLogForPage(expectedUrl: string, generation: number): Promise<void> {
   const [stepsElement, search, logContainer] = await Promise.all([
     waitForElement<HTMLElement>("[data-job-steps-url]"),
@@ -89,12 +151,14 @@ async function mountLogForPage(expectedUrl: string, generation: number): Promise
     waitForElement<HTMLElement>(".js-full-logs-container"),
   ]);
   const stepsUrl = stepsElement?.getAttribute("data-job-steps-url");
-  if (!stepsUrl) throw new Error("Unable to find GitHub Actions steps URL");
+  if (!stepsElement || !stepsUrl) throw new Error("Unable to find GitHub Actions steps URL");
   if (!search) throw new Error("Unable to find GitHub Actions log search");
   if (!logContainer) throw new Error("Unable to find GitHub Actions log container");
   if (generation !== navigationGeneration || currentNavigationHref() !== expectedUrl) return;
 
-  disposeActiveJobLog = mountJobLogApp(search, logContainer, stepsUrl);
+  // Subscribe to the steps element's live channels before mounting starts fetches.
+  const liveStream = createJobLiveStream(stepsElement);
+  disposeActiveJobLog = mountJobLogApp(search, logContainer, stepsUrl, liveStream);
 }
 
 async function handleNavigation(url: URL): Promise<void> {
@@ -105,18 +169,11 @@ async function handleNavigation(url: URL): Promise<void> {
   await mountLogForPage(url.href, generation);
 }
 
-// Capture GitHub's socket topics before mounting replaces its log markup.
-const handleBridgeReady = (event: MessageEvent<LiveBridgeReadyMessage>): void => {
-  if (event.source !== window || event.origin !== location.origin) return;
-  if (event.data?.type !== "gha-plusplus-live-bridge-ready") return;
-  window.removeEventListener("message", handleBridgeReady);
-  void enabled.then((isEnabled) => {
-    if (!isEnabled) return;
-    prepareScrollRestoration();
-    onNavigation(handleNavigation);
-  });
-};
-window.addEventListener("message", handleBridgeReady);
+void getViewerEnabled().then((isEnabled) => {
+  if (!isEnabled) return;
+  prepareScrollRestoration();
+  onNavigation(handleNavigation);
+});
 onViewerEnabledChanged(() => {
   location.reload();
 });
