@@ -8,6 +8,8 @@ import { mountJobLogApp, prepareScrollRestoration } from "./app/index";
 import { getViewerEnabled, onViewerEnabledChanged } from "./shared/settings";
 
 const JOB_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/\d+\/?$/;
+const ACTIONS_RESULTS_STEP_LOG = 0;
+const ACTIONS_RESULTS_STEPS_CHANGED = 1;
 let disposeActiveJobLog: (() => void) | null = null;
 let navigationGeneration = 0;
 
@@ -138,9 +140,9 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
 
   client.subscribe(actionsTopic, (raw) => {
     const data = raw as { kind?: number; data?: unknown } | null;
-    if (data?.kind === 1) {
+    if (data?.kind === ACTIONS_RESULTS_STEPS_CHANGED) {
       emitStepsChanged();
-    } else if (data?.kind === 0 && data.data) {
+    } else if (data?.kind === ACTIONS_RESULTS_STEP_LOG && data.data) {
       const log = data.data as GitHubLiveLogEvent;
       for (const listener of [...(stepLogListeners.get(log.stepId) ?? [])]) {
         listener(log);
