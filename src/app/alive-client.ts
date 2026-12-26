@@ -4,12 +4,6 @@ export interface AliveTopic {
   offset: string;
 }
 
-export interface JobLiveConfig {
-  socketUrl: string;
-  refreshUrl: string | null;
-  topics: AliveTopic[];
-}
-
 export interface LiveLogStream {
   subscribeStepsChanged(listener: () => void, signal: AbortSignal): void;
   subscribeStepLog(
@@ -30,21 +24,14 @@ interface AliveMsgFrame {
   e: "msg";
   ch?: string;
   off?: string;
-  data?: {
-    kind?: number;
-    data?: unknown;
-    status?: string;
-  };
+  data?: unknown;
 }
 
 type AliveFrame = AliveAckFrame | AliveMsgFrame;
 
-const SOCKET_LINK_SELECTOR = 'link[rel="shared-web-socket"]';
-const SOCKET_CHANNEL_SELECTOR = "check-steps[data-channel], .js-socket-channel[data-channel]";
 const CONNECT_TIMEOUT_MS = 10_000;
 const BASE_RETRY_DELAY_MS = 1_000;
 const MAX_RETRY_DELAY_MS = 60_000;
-const COMPLETION_CLOSE_DELAY_MS = 2_000;
 const CLOSE_NORMAL = 1000;
 const CLOSE_POLICY_VIOLATION = 1008;
 const CLOSE_INTERNAL_ERROR = 1011;
@@ -61,112 +48,70 @@ export function parseAliveTopic(signed: string): AliveTopic | null {
   }
 }
 
-function collectTopicsFromElement(element: Element, out: Map<string, AliveTopic>): void {
-  const raw = element.getAttribute("data-channel");
-  if (!raw) return;
-  for (const token of raw.trim().split(/\s+/)) {
-    const topic = parseAliveTopic(token);
-    if (!topic) continue;
-    if (
-      (topic.name.startsWith("actions_results:") || topic.name.startsWith("check_runs:"))
-      && !out.has(topic.name)
-    ) {
-      out.set(topic.name, topic);
-    }
-  }
-}
-
-export function extractJobLiveConfig(
-  doc: Document,
-  stepsElement: Element,
-): JobLiveConfig | null {
-  if (stepsElement.getAttribute("data-job-status") === "completed") return null;
-
-  const socketLink = doc.head?.querySelector<HTMLLinkElement>(SOCKET_LINK_SELECTOR);
-  const socketUrl = socketLink?.href;
-  if (!socketUrl || !/^wss?:\/\//i.test(socketUrl)) return null;
-
-  const topics = new Map<string, AliveTopic>();
-  collectTopicsFromElement(stepsElement, topics);
-  if (![...topics.keys()].some((name) => name.startsWith("actions_results:"))) {
-    doc.querySelectorAll(SOCKET_CHANNEL_SELECTOR).forEach((el) => {
-      collectTopicsFromElement(el, topics);
-    });
-  }
-
-  const topicList = [...topics.values()];
-  if (!topicList.some((topic) => topic.name.startsWith("actions_results:"))) {
-    return null;
-  }
-
-  return {
-    socketUrl,
-    refreshUrl: socketLink.getAttribute("data-refresh-url"),
-    topics: topicList,
-  };
-}
-
-/** Direct WebSocket client for GitHub's Alive service, scoped to one live job. */
-export class AliveJobClient implements LiveLogStream {
+/** Direct WebSocket client for GitHub's Alive service. */
+export class AliveClient {
   private readonly topics = new Map<string, AliveTopic>();
-  private readonly stepsChangedListeners = new Set<() => void>();
-  private readonly stepLogListeners = new Map<string, Set<(event: GitHubLiveLogEvent) => void>>();
+  private readonly messageListeners = new Map<string, Set<(data: unknown) => void>>();
+  private readonly reconnectListeners = new Set<() => void>();
   private readonly presenceId: string;
   private readonly refreshUrl: string | null;
 
   private socketUrl: string;
   private socket: WebSocket | null = null;
+  private socketOpen = false;
   private connectionCount = 0;
   private retryAttempt = 0;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private completionCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshController: AbortController | null = null;
   private offline = false;
   private closed = false;
 
-  constructor(config: JobLiveConfig) {
-    this.socketUrl = config.socketUrl;
-    this.refreshUrl = config.refreshUrl;
+  constructor(socketUrl: string, refreshUrl: string | null) {
+    this.socketUrl = socketUrl;
+    this.refreshUrl = refreshUrl;
     this.presenceId = `${Math.round(0x7fffffff * Math.random())}_${Math.round(Date.now() / 1000)}`;
-    for (const topic of config.topics) {
-      this.topics.set(topic.name, { ...topic });
-    }
 
     window.addEventListener("online", this.handleOnline);
     window.addEventListener("offline", this.handleOffline);
     this.openSocket();
   }
 
-  subscribeStepsChanged(listener: () => void, signal: AbortSignal): void {
-    if (this.closed || signal.aborted) return;
-    this.stepsChangedListeners.add(listener);
-    signal.addEventListener("abort", () => this.stepsChangedListeners.delete(listener), {
-      once: true,
-    });
-  }
-
-  subscribeStepLog(
-    stepId: string,
-    listener: (event: GitHubLiveLogEvent) => void,
-    signal: AbortSignal,
-  ): void {
-    if (this.closed || signal.aborted) return;
-    let listeners = this.stepLogListeners.get(stepId);
+  subscribe(topic: AliveTopic, listener: (data: unknown) => void, signal?: AbortSignal): void {
+    if (this.closed || signal?.aborted) return;
+    let isNewTopic = false;
+    if (!this.topics.has(topic.name)) {
+      this.topics.set(topic.name, { ...topic });
+      isNewTopic = true;
+    }
+    let listeners = this.messageListeners.get(topic.name);
     if (!listeners) {
       listeners = new Set();
-      this.stepLogListeners.set(stepId, listeners);
+      this.messageListeners.set(topic.name, listeners);
     }
     listeners.add(listener);
-    signal.addEventListener(
+
+    if (isNewTopic && this.socket && this.socketOpen) {
+      this.sendSubscribe(this.socket, [this.topics.get(topic.name)!]);
+    }
+
+    signal?.addEventListener(
       "abort",
       () => {
-        const current = this.stepLogListeners.get(stepId);
+        const current = this.messageListeners.get(topic.name);
         current?.delete(listener);
-        if (current && current.size === 0) this.stepLogListeners.delete(stepId);
+        if (current && current.size === 0) this.messageListeners.delete(topic.name);
       },
       { once: true },
     );
+  }
+
+  onReconnect(listener: () => void, signal?: AbortSignal): void {
+    if (this.closed || signal?.aborted) return;
+    this.reconnectListeners.add(listener);
+    signal?.addEventListener("abort", () => this.reconnectListeners.delete(listener), {
+      once: true,
+    });
   }
 
   close(): void {
@@ -178,8 +123,8 @@ export class AliveJobClient implements LiveLogStream {
     window.removeEventListener("online", this.handleOnline);
     window.removeEventListener("offline", this.handleOffline);
     this.detachAndCloseSocket(CLOSE_NORMAL);
-    this.stepsChangedListeners.clear();
-    this.stepLogListeners.clear();
+    this.messageListeners.clear();
+    this.reconnectListeners.clear();
   }
 
   private readonly handleOnline = (): void => {
@@ -220,6 +165,7 @@ export class AliveJobClient implements LiveLogStream {
     }
 
     this.socket = socket;
+    this.socketOpen = false;
     let opened = false;
 
     this.clearConnectTimer();
@@ -236,12 +182,15 @@ export class AliveJobClient implements LiveLogStream {
         return;
       }
       opened = true;
+      this.socketOpen = true;
       this.clearConnectTimer();
       this.connectionCount += 1;
       this.retryAttempt = 0;
-      this.sendSubscribe(socket);
+      this.sendSubscribe(socket, this.topics.values());
       if (this.connectionCount > 1) {
-        this.emitStepsChanged();
+        for (const listener of [...this.reconnectListeners]) {
+          listener();
+        }
       }
     };
 
@@ -257,6 +206,7 @@ export class AliveJobClient implements LiveLogStream {
     socket.onclose = (event: CloseEvent) => {
       if (this.socket !== socket) return;
       this.socket = null;
+      this.socketOpen = false;
       this.clearConnectTimer();
       if (this.closed || this.offline) return;
       const needsRefresh =
@@ -267,9 +217,9 @@ export class AliveJobClient implements LiveLogStream {
     };
   }
 
-  private sendSubscribe(socket: WebSocket): void {
+  private sendSubscribe(socket: WebSocket, topics: Iterable<AliveTopic>): void {
     const subscribe: Record<string, string> = {};
-    for (const topic of this.topics.values()) {
+    for (const topic of topics) {
       subscribe[topic.signed] = topic.offset;
     }
     if (Object.keys(subscribe).length === 0) return;
@@ -300,42 +250,11 @@ export class AliveJobClient implements LiveLogStream {
     if (topic && typeof frame.off === "string") {
       topic.offset = frame.off;
     }
-
-    if (frame.ch.startsWith("actions_results:")) {
-      if (frame.data?.kind === 1) {
-        this.emitStepsChanged();
-      } else if (frame.data?.kind === 0 && frame.data.data) {
-        this.emitStepLog(frame.data.data as GitHubLiveLogEvent);
-      }
-      return;
-    }
-
-    if (frame.ch.startsWith("check_runs:") && frame.data?.status === "completed") {
-      this.emitStepsChanged();
-      this.scheduleCompletionClose();
-    }
-  }
-
-  private emitStepsChanged(): void {
-    for (const listener of [...this.stepsChangedListeners]) {
-      listener();
-    }
-  }
-
-  private emitStepLog(log: GitHubLiveLogEvent): void {
-    const listeners = this.stepLogListeners.get(log.stepId);
+    const listeners = this.messageListeners.get(frame.ch);
     if (!listeners) return;
     for (const listener of [...listeners]) {
-      listener(log);
+      listener(frame.data);
     }
-  }
-
-  private scheduleCompletionClose(): void {
-    if (this.closed || this.completionCloseTimer !== null) return;
-    this.completionCloseTimer = setTimeout(() => {
-      this.completionCloseTimer = null;
-      this.close();
-    }, COMPLETION_CLOSE_DELAY_MS);
   }
 
   private scheduleReconnect(needsRefresh: boolean): void {
@@ -395,6 +314,7 @@ export class AliveJobClient implements LiveLogStream {
   private detachAndCloseSocket(code?: number): void {
     const socket = this.socket;
     this.socket = null;
+    this.socketOpen = false;
     this.clearConnectTimer();
     if (!socket) return;
     socket.onopen = null;
@@ -425,9 +345,5 @@ export class AliveJobClient implements LiveLogStream {
   private clearTimers(): void {
     this.clearConnectTimer();
     this.clearRetryTimer();
-    if (this.completionCloseTimer !== null) {
-      clearTimeout(this.completionCloseTimer);
-      this.completionCloseTimer = null;
-    }
   }
 }

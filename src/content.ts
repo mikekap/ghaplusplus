@@ -1,8 +1,14 @@
-import { AliveJobClient, extractJobLiveConfig } from "./app/alive-client";
+import {
+  AliveClient,
+  parseAliveTopic,
+  type AliveTopic,
+  type LiveLogStream,
+} from "./app/alive-client";
 import { mountJobLogApp, prepareScrollRestoration } from "./app/index";
 import { getViewerEnabled, onViewerEnabledChanged } from "./shared/settings";
 
 const JOB_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/\d+\/?$/;
+const COMPLETION_CLOSE_DELAY_MS = 2_000;
 let disposeActiveJobLog: (() => void) | null = null;
 let navigationGeneration = 0;
 
@@ -66,6 +72,100 @@ function onNavigation(callback: NavigationCallback): void {
   schedule();
 }
 
+function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
+  if (stepsElement.getAttribute("data-job-status") === "completed") return null;
+
+  const socketLink = document.head?.querySelector<HTMLLinkElement>('link[rel="shared-web-socket"]');
+  const socketUrl = socketLink?.href;
+  if (!socketUrl || !/^wss?:\/\//i.test(socketUrl)) return null;
+
+  const topics = (stepsElement.getAttribute("data-channel") ?? "")
+    .trim()
+    .split(/\s+/)
+    .map(parseAliveTopic)
+    .filter((topic): topic is AliveTopic => topic !== null);
+  const actionsTopic = topics.find((topic) => topic.name.startsWith("actions_results:"));
+  if (!actionsTopic) return null;
+  const checkRunTopic = topics.find((topic) => topic.name.startsWith("check_runs:"));
+
+  const client = new AliveClient(socketUrl, socketLink.getAttribute("data-refresh-url"));
+  const stepsChangedListeners = new Set<() => void>();
+  const stepLogListeners = new Map<string, Set<(event: GitHubLiveLogEvent) => void>>();
+  let completionCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+
+  const emitStepsChanged = (): void => {
+    for (const listener of [...stepsChangedListeners]) listener();
+  };
+
+  const stream: LiveLogStream = {
+    subscribeStepsChanged(listener, signal) {
+      if (closed || signal.aborted) return;
+      stepsChangedListeners.add(listener);
+      signal.addEventListener("abort", () => stepsChangedListeners.delete(listener), {
+        once: true,
+      });
+    },
+    subscribeStepLog(stepId, listener, signal) {
+      if (closed || signal.aborted) return;
+      let listeners = stepLogListeners.get(stepId);
+      if (!listeners) {
+        listeners = new Set();
+        stepLogListeners.set(stepId, listeners);
+      }
+      listeners.add(listener);
+      signal.addEventListener(
+        "abort",
+        () => {
+          const current = stepLogListeners.get(stepId);
+          current?.delete(listener);
+          if (current && current.size === 0) stepLogListeners.delete(stepId);
+        },
+        { once: true },
+      );
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      if (completionCloseTimer !== null) {
+        clearTimeout(completionCloseTimer);
+        completionCloseTimer = null;
+      }
+      client.close();
+      stepsChangedListeners.clear();
+      stepLogListeners.clear();
+    },
+  };
+
+  client.onReconnect(emitStepsChanged);
+  client.subscribe(actionsTopic, (raw) => {
+    const data = raw as { kind?: number; data?: unknown } | null;
+    if (data?.kind === 1) {
+      emitStepsChanged();
+    } else if (data?.kind === 0 && data.data) {
+      const log = data.data as GitHubLiveLogEvent;
+      for (const listener of [...(stepLogListeners.get(log.stepId) ?? [])]) {
+        listener(log);
+      }
+    }
+  });
+  if (checkRunTopic) {
+    client.subscribe(checkRunTopic, (raw) => {
+      const data = raw as { status?: string } | null;
+      if (data?.status !== "completed") return;
+      emitStepsChanged();
+      if (completionCloseTimer === null) {
+        completionCloseTimer = setTimeout(() => {
+          completionCloseTimer = null;
+          stream.close();
+        }, COMPLETION_CLOSE_DELAY_MS);
+      }
+    });
+  }
+
+  return stream;
+}
+
 async function mountLogForPage(expectedUrl: string, generation: number): Promise<void> {
   const [stepsElement, search, logContainer] = await Promise.all([
     waitForElement<HTMLElement>("[data-job-steps-url]"),
@@ -78,9 +178,8 @@ async function mountLogForPage(expectedUrl: string, generation: number): Promise
   if (!logContainer) throw new Error("Unable to find GitHub Actions log container");
   if (generation !== navigationGeneration || currentNavigationHref() !== expectedUrl) return;
 
-  // Capture GitHub's signed socket URL and channels before mounting replaces its markup.
-  const liveConfig = extractJobLiveConfig(document, stepsElement);
-  const liveStream = liveConfig ? new AliveJobClient(liveConfig) : null;
+  // Subscribe to the steps element's live channels before mounting starts fetches.
+  const liveStream = createJobLiveStream(stepsElement);
   disposeActiveJobLog = mountJobLogApp(search, logContainer, stepsUrl, liveStream);
 }
 

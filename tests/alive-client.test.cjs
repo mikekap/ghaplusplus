@@ -180,31 +180,6 @@ function makeFakeElement(attrs = {}) {
   };
 }
 
-function makeFakeDocument({
-  socketHref = "wss://alive.github.com/_sockets/u/42/ws?session=abc",
-  refreshUrl = "/_alive",
-  extraElements = [],
-} = {}) {
-  const link = socketHref
-    ? {
-        href: socketHref,
-        getAttribute(name) {
-          return name === "data-refresh-url" ? refreshUrl : null;
-        },
-      }
-    : null;
-  return {
-    head: {
-      querySelector(selector) {
-        return selector === 'link[rel="shared-web-socket"]' ? link : null;
-      },
-    },
-    querySelectorAll() {
-      return extraElements;
-    },
-  };
-}
-
 test("parseAliveTopic parses valid signed topics and rejects malformed input", async () => {
   const { aliveSource } = await bundlesReady;
   const { alive } = createAliveHarness(aliveSource);
@@ -219,61 +194,21 @@ test("parseAliveTopic parses valid signed topics and rejects malformed input", a
   assert.equal(alive.parseAliveTopic(`${Buffer.from("{}").toString("base64")}--sig`), null);
 });
 
-test("extractJobLiveConfig reads channels on active jobs and skips completed or logged-out pages", async () => {
-  const { aliveSource } = await bundlesReady;
-  const { alive } = createAliveHarness(aliveSource);
-  const actionsTopic = signTopic("actions_results:run1:job1");
-  const checkRunTopic = signTopic("check_runs:123");
-  const doc = makeFakeDocument();
-
-  const activeSteps = makeFakeElement({
-    "data-job-status": "in_progress",
-    "data-channel": `${checkRunTopic} ${actionsTopic}`,
-  });
-  const config = alive.extractJobLiveConfig(doc, activeSteps);
-  assert.ok(config);
-  assert.equal(config.socketUrl, "wss://alive.github.com/_sockets/u/42/ws?session=abc");
-  assert.equal(config.refreshUrl, "/_alive");
-  assert.deepEqual(
-    config.topics.map((t) => t.name),
-    ["check_runs:123", "actions_results:run1:job1"],
-  );
-
-  const completedSteps = makeFakeElement({
-    "data-job-status": "completed",
-    "data-channel": actionsTopic,
-  });
-  assert.equal(alive.extractJobLiveConfig(doc, completedSteps), null);
-
-  const loggedOutDoc = makeFakeDocument({ socketHref: null });
-  assert.equal(alive.extractJobLiveConfig(loggedOutDoc, activeSteps), null);
-
-  const fallbackDoc = makeFakeDocument({
-    extraElements: [makeFakeElement({ "data-channel": actionsTopic })],
-  });
-  const bareSteps = makeFakeElement({ "data-job-status": "queued" });
-  const fallbackConfig = alive.extractJobLiveConfig(fallbackDoc, bareSteps);
-  assert.ok(fallbackConfig);
-  assert.deepEqual(
-    fallbackConfig.topics.map((t) => t.name),
-    ["actions_results:run1:job1"],
-  );
-});
-
-test("AliveJobClient subscribes, tracks offsets, routes step logs and step changes", async () => {
+test("AliveClient subscribes, tracks offsets, and routes channel messages", async () => {
   const { aliveSource } = await bundlesReady;
   const { alive, sockets } = createAliveHarness(aliveSource);
-  const actionsTopic = signTopic("actions_results:run1:job1");
-  const checkRunTopic = signTopic("check_runs:123");
+  const topicA = alive.parseAliveTopic(signTopic("actions_results:run1:job1"));
+  const topicB = alive.parseAliveTopic(signTopic("check_runs:123"));
 
-  const client = new alive.AliveJobClient({
-    socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=init",
-    refreshUrl: "/_alive",
-    topics: [
-      { name: "actions_results:run1:job1", signed: actionsTopic, offset: "" },
-      { name: "check_runs:123", signed: checkRunTopic, offset: "" },
-    ],
-  });
+  const client = new alive.AliveClient(
+    "wss://alive.github.com/_sockets/u/42/ws?session=init",
+    "/_alive",
+  );
+  const ac = new AbortController();
+  const receivedA = [];
+  const receivedB = [];
+  client.subscribe(topicA, (data) => receivedA.push(data), ac.signal);
+  client.subscribe(topicB, (data) => receivedB.push(data), ac.signal);
 
   assert.equal(sockets.length, 1);
   const ws = sockets[0];
@@ -282,65 +217,31 @@ test("AliveJobClient subscribes, tracks offsets, routes step logs and step chang
   assert.equal(parsedUrl.searchParams.get("shared"), "false");
   assert.equal(parsedUrl.searchParams.get("p"), "0_1700000000.0");
 
-  const ac = new AbortController();
-  const receivedLogs = [];
-  let stepsChangedCount = 0;
-  client.subscribeStepLog("step-1", (ev) => receivedLogs.push(ev), ac.signal);
-  client.subscribeStepsChanged(() => {
-    stepsChangedCount += 1;
-  }, ac.signal);
-
   ws.emitOpen();
   assert.equal(ws.sent.length, 1);
   assert.deepEqual(JSON.parse(ws.sent[0]), {
     subscribe: {
-      [actionsTopic]: "",
-      [checkRunTopic]: "",
+      [topicA.signed]: "",
+      [topicB.signed]: "",
     },
   });
 
   ws.emitMessage({ e: "ack", off: "100-0", health: true });
-  const logEvent = {
-    stepId: "step-1",
-    startLine: 1,
-    lines: [{ lineID: "101-1", line: "hello" }],
-  };
-  ws.emitMessage({
-    e: "msg",
-    ch: "actions_results:run1:job1",
-    off: "101-0",
-    data: { kind: 0, data: logEvent },
-  });
-  ws.emitMessage({
-    e: "msg",
-    ch: "actions_results:run1:job1",
-    off: "102-0",
-    data: { kind: 0, data: { stepId: "other-step", startLine: 1, lines: [] } },
-  });
-  ws.emitMessage({
-    e: "msg",
-    ch: "actions_results:run1:job1",
-    off: "103-0",
-    data: { kind: 1, data: [] },
-  });
+  ws.emitMessage({ e: "msg", ch: topicA.name, off: "101-0", data: { kind: 0, n: 1 } });
+  ws.emitMessage({ e: "msg", ch: topicB.name, off: "102-0", data: { status: "in_progress" } });
 
-  assert.deepEqual(receivedLogs, [logEvent]);
-  assert.equal(stepsChangedCount, 1);
+  assert.deepEqual(receivedA, [{ kind: 0, n: 1 }]);
+  assert.deepEqual(receivedB, [{ status: "in_progress" }]);
 
   ac.abort();
-  ws.emitMessage({
-    e: "msg",
-    ch: "actions_results:run1:job1",
-    off: "104-0",
-    data: { kind: 0, data: logEvent },
-  });
-  assert.equal(receivedLogs.length, 1, "aborted listener stops receiving events");
+  ws.emitMessage({ e: "msg", ch: topicA.name, off: "103-0", data: { kind: 0, n: 2 } });
+  assert.equal(receivedA.length, 1, "aborted listener stops receiving events");
 
   client.close();
   assert.equal(ws.closedWith.code, 1000);
 });
 
-test("AliveJobClient refreshes URL via POST /_alive on expired token and preserves offsets", async () => {
+test("AliveClient refreshes URL via POST /_alive on expired token and preserves offsets", async () => {
   const { aliveSource } = await bundlesReady;
   const refreshCalls = [];
   const { alive, sockets, clock } = createAliveHarness(aliveSource, {
@@ -353,18 +254,17 @@ test("AliveJobClient refreshes URL via POST /_alive on expired token and preserv
       };
     },
   });
-  const actionsTopic = signTopic("actions_results:run1:job1");
+  const topic = alive.parseAliveTopic(signTopic("actions_results:run1:job1"));
 
-  const client = new alive.AliveJobClient({
-    socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=stale",
-    refreshUrl: "/_alive",
-    topics: [{ name: "actions_results:run1:job1", signed: actionsTopic, offset: "" }],
+  const client = new alive.AliveClient(
+    "wss://alive.github.com/_sockets/u/42/ws?session=stale",
+    "/_alive",
+  );
+  client.subscribe(topic, () => {});
+  let reconnects = 0;
+  client.onReconnect(() => {
+    reconnects += 1;
   });
-
-  let stepsChangedCount = 0;
-  client.subscribeStepsChanged(() => {
-    stepsChangedCount += 1;
-  }, new AbortController().signal);
 
   // First socket fails before opening (expired <head> session).
   assert.equal(sockets.length, 1);
@@ -382,12 +282,7 @@ test("AliveJobClient refreshes URL via POST /_alive on expired token and preserv
   assert.equal(new URL(ws2.url).searchParams.get("session"), "fresh-1");
   ws2.emitOpen();
   ws2.emitMessage({ e: "ack", off: "200-0", health: true });
-  ws2.emitMessage({
-    e: "msg",
-    ch: "actions_results:run1:job1",
-    off: "205-0",
-    data: { kind: 0, data: { stepId: "s", startLine: 1, lines: [] } },
-  });
+  ws2.emitMessage({ e: "msg", ch: topic.name, off: "205-0", data: { kind: 0 } });
 
   // Policy violation (1008) forces a refresh and resubscribes with saved offset 205-0.
   ws2.emitClose(1008, "Session expired");
@@ -399,52 +294,22 @@ test("AliveJobClient refreshes URL via POST /_alive on expired token and preserv
   assert.equal(new URL(ws3.url).searchParams.get("p"), "0_1700000000.1");
   ws3.emitOpen();
   assert.deepEqual(JSON.parse(ws3.sent[0]), {
-    subscribe: { [actionsTopic]: "205-0" },
+    subscribe: { [topic.signed]: "205-0" },
   });
-  assert.equal(stepsChangedCount, 1, "reconnecting triggers a steps refresh");
+  assert.equal(reconnects, 1);
 
   client.close();
 });
 
-test("AliveJobClient auto-closes shortly after check_runs reports completed", async () => {
-  const { aliveSource } = await bundlesReady;
-  const { alive, sockets, clock } = createAliveHarness(aliveSource);
-  const actionsTopic = signTopic("actions_results:run1:job1");
-  const checkRunTopic = signTopic("check_runs:123");
-
-  const client = new alive.AliveJobClient({
-    socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=live",
-    refreshUrl: "/_alive",
-    topics: [
-      { name: "actions_results:run1:job1", signed: actionsTopic, offset: "" },
-      { name: "check_runs:123", signed: checkRunTopic, offset: "" },
-    ],
-  });
-
-  let stepsChangedCount = 0;
-  client.subscribeStepsChanged(() => {
-    stepsChangedCount += 1;
-  }, new AbortController().signal);
-
-  const ws = sockets[0];
-  ws.emitOpen();
-  ws.emitMessage({
-    e: "msg",
-    ch: "check_runs:123",
-    off: "300-0",
-    data: { status: "completed", conclusion: "success" },
-  });
-  assert.equal(stepsChangedCount, 1);
-  assert.equal(ws.closedWith, null, "grace period allows trailing messages");
-
-  await clock.advance(2_000);
-  assert.deepEqual(ws.closedWith, { code: 1000, reason: "" });
-});
-
-test("content script stays idle when disabled and opens direct Alive socket only on live jobs", async () => {
+test("content script subscribes directly on steps element, routes events, and skips completed/disabled", async () => {
   const { contentScript } = await bundlesReady;
 
-  async function runContentScenario({ enabled, jobStatus }) {
+  async function runContentScenario({
+    enabled,
+    jobStatus,
+    socketHref = "wss://alive.github.com/_sockets/u/42/ws?session=abc",
+  }) {
+    const clock = createFakeClock();
     const sockets = [];
     class TrackedWebSocket extends FakeWebSocket {
       constructor(url) {
@@ -465,19 +330,22 @@ test("content script stays idle when disabled and opens direct Alive socket only
     const queue = [];
 
     const actionsTopic = signTopic("actions_results:run1:job1");
+    const checkRunTopic = signTopic("check_runs:123");
     const stepsEl = makeFakeElement({
       "data-job-steps-url": "/owner/repo/actions/runs/1/jobs/2/steps",
       "data-job-status": jobStatus,
-      "data-channel": actionsTopic,
+      "data-channel": `${checkRunTopic} ${actionsTopic}`,
     });
     const searchEl = {};
     const containerEl = {};
-    const socketLink = {
-      href: "wss://alive.github.com/_sockets/u/42/ws?session=abc",
-      getAttribute(name) {
-        return name === "data-refresh-url" ? "/_alive" : null;
-      },
-    };
+    const socketLink = socketHref
+      ? {
+          href: socketHref,
+          getAttribute(name) {
+            return name === "data-refresh-url" ? "/_alive" : null;
+          },
+        }
+      : null;
     const location = {
       origin: "https://github.com",
       hostname: "github.com",
@@ -488,8 +356,8 @@ test("content script stays idle when disabled and opens direct Alive socket only
       },
     };
     const windowObj = new EventTarget();
-    windowObj.setTimeout = setTimeout;
-    windowObj.clearTimeout = clearTimeout;
+    windowObj.setTimeout = clock.setTimeout;
+    windowObj.clearTimeout = clock.clearTimeout;
 
     const context = vm.createContext({
       window: windowObj,
@@ -500,8 +368,8 @@ test("content script stays idle when disabled and opens direct Alive socket only
       fetch: async () => {
         throw new Error("unexpected fetch");
       },
-      setTimeout,
-      clearTimeout,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
       requestAnimationFrame: (cb) => queue.push(cb),
       MutationObserver: class {
         observe() {
@@ -521,9 +389,6 @@ test("content script stays idle when disabled and opens direct Alive socket only
           if (selector === ".js-check-run-search") return searchEl;
           if (selector === ".js-full-logs-container") return containerEl;
           return null;
-        },
-        querySelectorAll() {
-          return [];
         },
       },
       chrome: {
@@ -562,6 +427,9 @@ test("content script stays idle when disabled and opens direct Alive socket only
     }
 
     return {
+      clock,
+      actionsTopic,
+      checkRunTopic,
       observers,
       mounts,
       get unmounts() {
@@ -589,19 +457,68 @@ test("content script stays idle when disabled and opens direct Alive socket only
   disabled.changeEnabled(true);
   assert.equal(disabled.reloads, 1);
 
-  // Enabled on completed job: mounts with liveStream = null and opens zero WebSockets
+  // Completed job or signed-out page: mounts with liveStream = null and opens zero WebSockets
   const completed = await runContentScenario({ enabled: true, jobStatus: "completed" });
-  assert.equal(completed.prepared, 1);
   assert.equal(completed.mounts.length, 1);
   assert.equal(completed.mounts[0].liveStream, null);
   assert.equal(completed.sockets.length, 0);
 
-  // Enabled on in-progress job: opens direct WebSocket and passes liveStream
+  const signedOut = await runContentScenario({
+    enabled: true,
+    jobStatus: "in_progress",
+    socketHref: null,
+  });
+  assert.equal(signedOut.mounts.length, 1);
+  assert.equal(signedOut.mounts[0].liveStream, null);
+  assert.equal(signedOut.sockets.length, 0);
+
+  // Active job: subscribes to actions_results + check_runs, routes logs/step-changes, auto-closes on completion
   const live = await runContentScenario({ enabled: true, jobStatus: "in_progress" });
-  assert.equal(live.prepared, 1);
   assert.equal(live.mounts.length, 1);
-  assert.ok(live.mounts[0].liveStream);
   assert.equal(live.sockets.length, 1);
-  live.mounts[0].liveStream.close();
-  assert.equal(live.sockets[0].closedWith.code, 1000);
+  const stream = live.mounts[0].liveStream;
+  const ws = live.sockets[0];
+  const ac = new AbortController();
+  const logs = [];
+  let stepsChanged = 0;
+  stream.subscribeStepLog("step-1", (ev) => logs.push(ev), ac.signal);
+  stream.subscribeStepsChanged(() => {
+    stepsChanged += 1;
+  }, ac.signal);
+
+  ws.emitOpen();
+  assert.deepEqual(JSON.parse(ws.sent[0]), {
+    subscribe: {
+      [live.actionsTopic]: "",
+      [live.checkRunTopic]: "",
+    },
+  });
+
+  const logEvent = { stepId: "step-1", startLine: 1, lines: [{ lineID: "1-1", line: "hi" }] };
+  ws.emitMessage({
+    e: "msg",
+    ch: "actions_results:run1:job1",
+    off: "10-0",
+    data: { kind: 0, data: logEvent },
+  });
+  ws.emitMessage({
+    e: "msg",
+    ch: "actions_results:run1:job1",
+    off: "11-0",
+    data: { kind: 1, data: [] },
+  });
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].stepId, "step-1");
+  assert.equal(stepsChanged, 1);
+
+  ws.emitMessage({
+    e: "msg",
+    ch: "check_runs:123",
+    off: "12-0",
+    data: { status: "completed", conclusion: "success" },
+  });
+  assert.equal(stepsChanged, 2);
+  assert.equal(ws.closedWith, null, "grace period allows trailing messages");
+  await live.clock.advance(2_000);
+  assert.deepEqual(ws.closedWith, { code: 1000, reason: "" });
 });
