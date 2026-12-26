@@ -46,11 +46,10 @@ jobs:
       - name: Stage extension files
         run: |
           extension_dir="$RUNNER_TEMP/ghaplusplus"
-          mkdir -p "$extension_dir"/{icons,dist/vendor,dist/wasm}
+          mkdir -p "$extension_dir"/{icons,dist/wasm}
           cp manifest.json options.html popup.html worker-host.html "$extension_dir/"
           cp icons/ghaplusplus.png "$extension_dir/icons/"
           cp dist/*.js "$extension_dir/dist/"
-          cp dist/vendor/*.js "$extension_dir/dist/vendor/"
           cp dist/wasm/*.js dist/wasm/*.wasm "$extension_dir/dist/wasm/"
 
       - name: Upload extension ZIP

@@ -1,16 +1,47 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
-const ts = require('typescript');
+const esbuild = require('esbuild');
 
-const scripts = Object.fromEntries(['content', 'live-bridge'].map(name => [name,
-  ts.transpileModule(fs.readFileSync(`${__dirname}/../src/${name}.ts`, 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText,
-]));
+const stubAppPlugin = {
+  name: 'stub-app',
+  setup(build) {
+    build.onResolve({ filter: /^\.\/app\/index$/ }, () => ({
+      path: 'stub-app',
+      namespace: 'stub-app',
+    }));
+    build.onLoad({ filter: /.*/, namespace: 'stub-app' }, () => ({
+      contents: `
+        export function prepareScrollRestoration() {
+          return globalThis.GHAPlusPlusReactApp.prepareScrollRestoration();
+        }
+        export function mountJobLogApp(...args) {
+          const host = globalThis.GHAPlusPlusReactApp.mount(...args);
+          return () => globalThis.GHAPlusPlusReactApp.unmount(host);
+        }
+      `,
+      loader: 'js',
+    }));
+  },
+};
 
-function harness() {
+async function buildScript(name) {
+  const result = await esbuild.build({
+    entryPoints: [`${__dirname}/../src/${name}.ts`],
+    bundle: true,
+    format: 'iife',
+    target: 'es2022',
+    write: false,
+    plugins: name === 'content' ? [stubAppPlugin] : [],
+  });
+  return result.outputFiles[0].text;
+}
+
+const scriptsReady = Promise.all(
+  ['content', 'live-bridge'].map(async (name) => [name, await buildScript(name)]),
+).then(Object.fromEntries);
+
+function harness(scripts) {
   const workers = [], observers = [], messages = [], listeners = new Map();
   const topicName = 'actions_results:run:job';
   const signed = Buffer.from(JSON.stringify({ c: topicName })).toString('base64') + '--signature';
@@ -103,7 +134,7 @@ function harness() {
 
 for (const timing of ['before-worker', 'before-connect', 'after-connect']) {
   test(`disabled: settings arrive ${timing}`, async () => {
-    const h = harness();
+    const h = harness(await scriptsReady);
     h.run('live-bridge');
     h.run('content');
     let original;
@@ -129,7 +160,7 @@ for (const timing of ['before-worker', 'before-connect', 'after-connect']) {
 for (const contentFirst of [false, true]) {
   for (const connectFirst of [false, true]) {
     test(`enabled: contentFirst=${contentFirst}, connectFirst=${connectFirst}`, async () => {
-      const h = harness();
+      const h = harness(await scriptsReady);
       if (contentFirst) {
         h.run('content');
         h.setEnabled(true);

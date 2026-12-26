@@ -1,10 +1,4 @@
-export {};
-
-const ENABLED_SETTING = "viewerEnabled";
-
-const extensionChrome = (globalThis as typeof globalThis & {
-  chrome: ExtensionChrome;
-}).chrome;
+import { getViewerEnabled, onViewerEnabledChanged, setViewerEnabled } from "./shared/settings";
 
 function requiredElement<T extends Element>(selector: string): T {
   const element = document.querySelector<T>(selector);
@@ -16,13 +10,16 @@ const checkbox = requiredElement<HTMLInputElement>("#viewer-enabled");
 const statusElement = requiredElement<HTMLElement>("#status");
 
 async function load(): Promise<void> {
-  const settings = await extensionChrome.storage.sync.get({ [ENABLED_SETTING]: true });
-  checkbox.checked = settings[ENABLED_SETTING] ?? true;
+  checkbox.checked = await getViewerEnabled();
 }
 
 checkbox.addEventListener("change", async () => {
-  await extensionChrome.storage.sync.set({ [ENABLED_SETTING]: checkbox.checked });
+  await setViewerEnabled(checkbox.checked);
   statusElement.textContent = "Saved.";
+});
+
+onViewerEnabledChanged((enabled) => {
+  checkbox.checked = enabled;
 });
 
 void load();
