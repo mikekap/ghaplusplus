@@ -26,41 +26,74 @@ window.addEventListener(
   { once: true },
 );
 
-function keepStepHeadersBelowToolbar(host: HTMLElement): () => void {
+function keepHeadersSticky(host: HTMLElement): () => void {
+  const style = document.createElement("style");
+  style.textContent = [
+    ".js-header-wrapper { position: sticky !important; top: 0 !important; z-index: 32 !important; }",
+    ".PageLayout-header { position: sticky !important; top: var(--gha-global-header-height, 0px) !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; }",
+    ".PageLayout .PageLayout-pane--sticky { top: var(--gha-page-header-bottom, 0px) !important; max-height: calc(100dvh - var(--gha-page-header-bottom, 0px)) !important; }",
+    ".PageLayout-content { padding-top: 0 !important; }",
+    "#logs { border-top: 0 !important; border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }",
+    ".js-checks-log-toolbar { position: sticky !important; top: var(--gha-page-header-bottom, 0px) !important; z-index: 20 !important; border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }",
+    ".js-checks-log-toolbar::after { display: none !important; }",
+  ].join("\n");
+  document.head.append(style);
+
   let frame = 0;
-  let toolbar: HTMLElement | null = null;
-  let toolbarObserver: ResizeObserver | null = null;
+  const observed = new Set<Element>();
 
   const update = (): void => {
     frame = 0;
-    const nextToolbar = document.querySelector<HTMLElement>(".js-checks-log-toolbar");
-    if (nextToolbar !== toolbar) {
-      toolbarObserver?.disconnect();
-      toolbar = nextToolbar;
-      if (toolbar) {
-        toolbar.style.setProperty("z-index", "2");
-        toolbarObserver = new ResizeObserver(schedule);
-        toolbarObserver.observe(toolbar);
-      } else {
-        toolbarObserver = null;
+    const globalHeader = document.querySelector<HTMLElement>(".js-header-wrapper");
+    const pageHeader = document.querySelector<HTMLElement>(".PageLayout-header");
+    const toolbar = document.querySelector<HTMLElement>(".js-checks-log-toolbar");
+
+    for (const element of [globalHeader, pageHeader, toolbar]) {
+      if (element && !observed.has(element)) {
+        resizeObserver.observe(element);
+        observed.add(element);
       }
     }
-    const offset = toolbar ? Math.max(0, Math.round(toolbar.getBoundingClientRect().bottom)) : 0;
-    host.style.setProperty("--gha-step-sticky-top", `${offset}px`);
+
+    const globalHeaderHeight = globalHeader
+      ? Math.max(0, Math.floor(globalHeader.getBoundingClientRect().height))
+      : 0;
+    const pageHeaderHeight = pageHeader
+      ? Math.max(0, Math.floor(pageHeader.getBoundingClientRect().height))
+      : 0;
+    const toolbarHeight = toolbar
+      ? Math.max(0, Math.floor(toolbar.getBoundingClientRect().height))
+      : 0;
+    const pageHeaderBottom = globalHeaderHeight + pageHeaderHeight;
+    const stepStickyTop = pageHeaderBottom + toolbarHeight;
+
+    document.documentElement.style.setProperty(
+      "--gha-global-header-height",
+      `${globalHeaderHeight}px`,
+    );
+    document.documentElement.style.setProperty(
+      "--gha-page-header-bottom",
+      `${pageHeaderBottom}px`,
+    );
+    host.style.setProperty("--gha-step-sticky-top", `${stepStickyTop}px`);
   };
 
   const schedule = (): void => {
     if (!frame) frame = window.requestAnimationFrame(update);
   };
 
-  window.addEventListener("scroll", schedule, { passive: true });
+  const resizeObserver = new ResizeObserver(schedule);
   window.addEventListener("resize", schedule);
   schedule();
+
   return () => {
-    window.removeEventListener("scroll", schedule);
     window.removeEventListener("resize", schedule);
-    toolbarObserver?.disconnect();
+    resizeObserver.disconnect();
+    observed.clear();
     if (frame) window.cancelAnimationFrame(frame);
+    document.documentElement.style.removeProperty("--gha-global-header-height");
+    document.documentElement.style.removeProperty("--gha-page-header-bottom");
+    style.remove();
   };
 }
 
@@ -88,7 +121,7 @@ export function mountJobLogApp(
 
   search.replaceChildren();
   search.className = "gha-plusplus-log-actions";
-  search.style.cssText = "display: flex; gap: 8px; margin: 0 0 12px;";
+  search.style.cssText = "display: flex; gap: 8px; align-items: center;";
   logContainer.replaceChildren();
   host.dataset.ghaPlusplusApp = "";
 
@@ -99,7 +132,7 @@ export function mountJobLogApp(
   shadow.append(mountPoint, style);
   logContainer.insertAdjacentElement("afterend", host);
 
-  const disposeStickyToolbar = keepStepHeadersBelowToolbar(host);
+  const disposeStickyHeaders = keepHeadersSticky(host);
   const root = createRoot(mountPoint);
   root.render(
     <JobLogApp
@@ -118,7 +151,7 @@ export function mountJobLogApp(
     liveStream?.close();
     removeScrollRestorationFloor();
     observer.disconnect();
-    disposeStickyToolbar();
+    disposeStickyHeaders();
     root.unmount();
     host.remove();
   };
