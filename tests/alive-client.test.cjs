@@ -201,6 +201,7 @@ test("AliveClient subscribes, tracks offsets, and routes channel messages", asyn
   const client = new alive.AliveClient(
     "wss://alive.github.com/_sockets/u/42/ws?session=init",
     "/_alive",
+    () => {},
   );
   const receivedA = [];
   const receivedB = [];

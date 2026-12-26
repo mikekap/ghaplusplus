@@ -78,7 +78,8 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
 
   const socketLink = document.head?.querySelector<HTMLLinkElement>('link[rel="shared-web-socket"]');
   const socketUrl = socketLink?.href;
-  if (!socketUrl || !/^wss?:\/\//i.test(socketUrl)) return null;
+  const refreshUrl = socketLink?.getAttribute("data-refresh-url");
+  if (!socketUrl || !/^wss?:\/\//i.test(socketUrl) || !refreshUrl) return null;
 
   const topics = (stepsElement.getAttribute("data-channel") ?? "")
     .trim()
@@ -86,54 +87,41 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
     .map(parseAliveTopic)
     .filter((topic): topic is AliveTopic => topic !== null);
   const actionsTopic = topics.find((topic) => topic.name.startsWith("actions_results:"));
-  if (!actionsTopic) return null;
   const checkRunTopic = topics.find((topic) => topic.name.startsWith("check_runs:"));
+  if (!actionsTopic || !checkRunTopic) return null;
 
-  const stepsChangedListeners = new Set<() => void>();
-  const stepLogListeners = new Map<string, Set<(event: GitHubLiveLogEvent) => void>>();
+  let stepsChangedListener: (() => void) | null = null;
+  const stepLogListeners = new Map<string, (event: GitHubLiveLogEvent) => void>();
   let closed = false;
 
   const emitStepsChanged = (): void => {
-    for (const listener of [...stepsChangedListeners]) listener();
+    stepsChangedListener?.();
   };
 
-  const client = new AliveClient(
-    socketUrl,
-    socketLink.getAttribute("data-refresh-url"),
-    emitStepsChanged,
-  );
+  const client = new AliveClient(socketUrl, refreshUrl, emitStepsChanged);
 
   const stream: LiveLogStream = {
     subscribeStepsChanged(listener, signal) {
       if (closed || signal.aborted) return;
-      stepsChangedListeners.add(listener);
-      signal.addEventListener("abort", () => stepsChangedListeners.delete(listener), {
-        once: true,
-      });
-    },
-    subscribeStepLog(stepId, listener, signal) {
-      if (closed || signal.aborted) return;
-      let listeners = stepLogListeners.get(stepId);
-      if (!listeners) {
-        listeners = new Set();
-        stepLogListeners.set(stepId, listeners);
-      }
-      listeners.add(listener);
+      stepsChangedListener = listener;
       signal.addEventListener(
         "abort",
         () => {
-          const current = stepLogListeners.get(stepId);
-          current?.delete(listener);
-          if (current && current.size === 0) stepLogListeners.delete(stepId);
+          if (stepsChangedListener === listener) stepsChangedListener = null;
         },
         { once: true },
       );
+    },
+    subscribeStepLog(stepId, listener, signal) {
+      if (closed || signal.aborted) return;
+      stepLogListeners.set(stepId, listener);
+      signal.addEventListener("abort", () => stepLogListeners.delete(stepId), { once: true });
     },
     close() {
       if (closed) return;
       closed = true;
       client.close();
-      stepsChangedListeners.clear();
+      stepsChangedListener = null;
       stepLogListeners.clear();
     },
   };
@@ -144,18 +132,14 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
       emitStepsChanged();
     } else if (data?.kind === ACTIONS_RESULTS_STEP_LOG && data.data) {
       const log = data.data as GitHubLiveLogEvent;
-      for (const listener of [...(stepLogListeners.get(log.stepId) ?? [])]) {
-        listener(log);
-      }
+      stepLogListeners.get(log.stepId)?.(log);
     }
   });
-  if (checkRunTopic) {
-    client.subscribe(checkRunTopic, (raw) => {
-      if ((raw as { status?: string } | null)?.status !== "completed") return;
-      emitStepsChanged();
-      stream.close();
-    });
-  }
+  client.subscribe(checkRunTopic, (raw) => {
+    if ((raw as { status?: string } | null)?.status !== "completed") return;
+    emitStepsChanged();
+    stream.close();
+  });
 
   return stream;
 }

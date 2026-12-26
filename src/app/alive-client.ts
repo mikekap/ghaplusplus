@@ -47,8 +47,8 @@ export class AliveClient {
 
   constructor(
     private socketUrl: string,
-    private readonly refreshUrl: string | null,
-    private readonly onReconnect?: () => void,
+    private readonly refreshUrl: string,
+    private readonly onReconnect: () => void,
   ) {
     this.connect();
   }
@@ -99,7 +99,7 @@ export class AliveClient {
       const subscribe: Record<string, string> = {};
       for (const topic of this.topics.values()) subscribe[topic.signed] = topic.offset;
       if (Object.keys(subscribe).length > 0) socket.send(JSON.stringify({ subscribe }));
-      if (this.connectionCount > 1) this.onReconnect?.();
+      if (this.connectionCount > 1) this.onReconnect();
     };
 
     socket.onmessage = (event: MessageEvent) => {
@@ -133,7 +133,7 @@ export class AliveClient {
 
   private async reconnect(needsRefresh: boolean): Promise<void> {
     if (this.closed) return;
-    if (needsRefresh && this.refreshUrl) {
+    if (needsRefresh) {
       try {
         const res = await fetch(new URL(this.refreshUrl, location.origin).toString(), {
           method: "POST",
