@@ -8,19 +8,15 @@ function signTopic(name, timestamp = 1798262172) {
   return `${payload}--deadbeef0123456789abcdef`;
 }
 
-async function loadAliveModule() {
+async function buildAliveSource() {
   const result = await esbuild.build({
     entryPoints: [`${__dirname}/../src/app/alive-client.ts`],
     bundle: true,
     format: "cjs",
-    platform: "node",
     target: "es2022",
     write: false,
   });
-  const mod = { exports: {} };
-  const fn = new Function("require", "module", "exports", result.outputFiles[0].text);
-  fn(require, mod, mod.exports);
-  return mod.exports;
+  return result.outputFiles[0].text;
 }
 
 const stubAppPlugin = {
@@ -60,12 +56,11 @@ async function buildContentScript() {
   return result.outputFiles[0].text;
 }
 
-const modulesReady = Promise.all([loadAliveModule(), buildContentScript()]).then(
-  ([alive, contentScript]) => ({ alive, contentScript }),
+const bundlesReady = Promise.all([buildAliveSource(), buildContentScript()]).then(
+  ([aliveSource, contentScript]) => ({ aliveSource, contentScript }),
 );
 
 class FakeWebSocket {
-  static instances = [];
   sent = [];
   closedWith = null;
   readyState = 0;
@@ -76,7 +71,6 @@ class FakeWebSocket {
 
   constructor(url) {
     this.url = url;
-    FakeWebSocket.instances.push(this);
   }
 
   send(data) {
@@ -103,6 +97,81 @@ class FakeWebSocket {
   }
 }
 
+function createFakeClock() {
+  let now = 1_700_000_000_000;
+  let nextId = 1;
+  const timers = new Map();
+
+  return {
+    now: () => now,
+    setTimeout(fn, ms = 0) {
+      const id = nextId++;
+      timers.set(id, { at: now + ms, fn });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    async advance(ms) {
+      const target = now + ms;
+      while (true) {
+        let next = null;
+        for (const [id, entry] of timers) {
+          if (entry.at <= target && (!next || entry.at < next.entry.at)) {
+            next = { id, entry };
+          }
+        }
+        if (!next) break;
+        now = next.entry.at;
+        timers.delete(next.id);
+        next.entry.fn();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      now = target;
+    },
+  };
+}
+
+function createAliveHarness(aliveSource, { fetch } = {}) {
+  const clock = createFakeClock();
+  const sockets = [];
+  const windowObj = new EventTarget();
+  class TrackedWebSocket extends FakeWebSocket {
+    constructor(url) {
+      super(url);
+      sockets.push(this);
+    }
+  }
+
+  const mod = { exports: {} };
+  const fn = new Function(
+    "module",
+    "exports",
+    "window",
+    "location",
+    "WebSocket",
+    "fetch",
+    "setTimeout",
+    "clearTimeout",
+    "Date",
+    "Math",
+    aliveSource,
+  );
+  fn(
+    mod,
+    mod.exports,
+    windowObj,
+    { origin: "https://github.com" },
+    TrackedWebSocket,
+    fetch ?? (async () => { throw new Error("unexpected fetch"); }),
+    clock.setTimeout,
+    clock.clearTimeout,
+    { now: clock.now },
+    Object.assign(Object.create(Math), { random: () => 0 }),
+  );
+  return { alive: mod.exports, sockets, clock, window: windowObj };
+}
+
 function makeFakeElement(attrs = {}) {
   return {
     getAttribute(name) {
@@ -111,7 +180,11 @@ function makeFakeElement(attrs = {}) {
   };
 }
 
-function makeFakeDocument({ socketHref = "wss://alive.github.com/_sockets/u/42/ws?session=abc", refreshUrl = "/_alive", extraElements = [] } = {}) {
+function makeFakeDocument({
+  socketHref = "wss://alive.github.com/_sockets/u/42/ws?session=abc",
+  refreshUrl = "/_alive",
+  extraElements = [],
+} = {}) {
   const link = socketHref
     ? {
         href: socketHref,
@@ -132,12 +205,9 @@ function makeFakeDocument({ socketHref = "wss://alive.github.com/_sockets/u/42/w
   };
 }
 
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 test("parseAliveTopic parses valid signed topics and rejects malformed input", async () => {
-  const { alive } = await modulesReady;
+  const { aliveSource } = await bundlesReady;
+  const { alive } = createAliveHarness(aliveSource);
   const signed = signTopic("actions_results:run1:job1");
   assert.deepEqual(alive.parseAliveTopic(signed), {
     name: "actions_results:run1:job1",
@@ -150,7 +220,8 @@ test("parseAliveTopic parses valid signed topics and rejects malformed input", a
 });
 
 test("extractJobLiveConfig reads channels on active jobs and skips completed or logged-out pages", async () => {
-  const { alive } = await modulesReady;
+  const { aliveSource } = await bundlesReady;
+  const { alive } = createAliveHarness(aliveSource);
   const actionsTopic = signTopic("actions_results:run1:job1");
   const checkRunTopic = signTopic("check_runs:123");
   const doc = makeFakeDocument();
@@ -190,39 +261,26 @@ test("extractJobLiveConfig reads channels on active jobs and skips completed or 
 });
 
 test("AliveJobClient subscribes, tracks offsets, routes step logs and step changes", async () => {
-  const { alive } = await modulesReady;
-  FakeWebSocket.instances = [];
+  const { aliveSource } = await bundlesReady;
+  const { alive, sockets } = createAliveHarness(aliveSource);
   const actionsTopic = signTopic("actions_results:run1:job1");
   const checkRunTopic = signTopic("check_runs:123");
-  const networkEvents = new EventTarget();
 
-  const client = new alive.AliveJobClient(
-    {
-      socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=init",
-      refreshUrl: "/_alive",
-      topics: [
-        { name: "actions_results:run1:job1", signed: actionsTopic, offset: "" },
-        { name: "check_runs:123", signed: checkRunTopic, offset: "" },
-      ],
-    },
-    {
-      WebSocket: FakeWebSocket,
-      fetch: async () => {
-        throw new Error("unexpected refresh");
-      },
-      origin: "https://github.com",
-      random: () => 0.5,
-      now: () => 1_700_000_000_000,
-      networkEvents,
-    },
-  );
+  const client = new alive.AliveJobClient({
+    socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=init",
+    refreshUrl: "/_alive",
+    topics: [
+      { name: "actions_results:run1:job1", signed: actionsTopic, offset: "" },
+      { name: "check_runs:123", signed: checkRunTopic, offset: "" },
+    ],
+  });
 
-  assert.equal(FakeWebSocket.instances.length, 1);
-  const ws = FakeWebSocket.instances[0];
+  assert.equal(sockets.length, 1);
+  const ws = sockets[0];
   const parsedUrl = new URL(ws.url);
   assert.equal(parsedUrl.searchParams.get("session"), "init");
   assert.equal(parsedUrl.searchParams.get("shared"), "false");
-  assert.match(parsedUrl.searchParams.get("p"), /^\d+_1700000000\.0$/);
+  assert.equal(parsedUrl.searchParams.get("p"), "0_1700000000.0");
 
   const ac = new AbortController();
   const receivedLogs = [];
@@ -283,56 +341,44 @@ test("AliveJobClient subscribes, tracks offsets, routes step logs and step chang
 });
 
 test("AliveJobClient refreshes URL via POST /_alive on expired token and preserves offsets", async () => {
-  const { alive } = await modulesReady;
-  FakeWebSocket.instances = [];
-  const actionsTopic = signTopic("actions_results:run1:job1");
+  const { aliveSource } = await bundlesReady;
   const refreshCalls = [];
-  const networkEvents = new EventTarget();
+  const { alive, sockets, clock } = createAliveHarness(aliveSource, {
+    fetch: async (url, init) => {
+      refreshCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `wss://alive.github.com/_sockets/u/42/ws?session=fresh-${refreshCalls.length}`,
+      };
+    },
+  });
+  const actionsTopic = signTopic("actions_results:run1:job1");
 
-  const client = new alive.AliveJobClient(
-    {
-      socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=stale",
-      refreshUrl: "/_alive",
-      topics: [{ name: "actions_results:run1:job1", signed: actionsTopic, offset: "" }],
-    },
-    {
-      WebSocket: FakeWebSocket,
-      fetch: async (url, init) => {
-        refreshCalls.push({ url, init });
-        return {
-          ok: true,
-          status: 200,
-          text: async () => `wss://alive.github.com/_sockets/u/42/ws?session=fresh-${refreshCalls.length}`,
-        };
-      },
-      origin: "https://github.com",
-      baseRetryDelayMs: 10,
-      maxRetryDelayMs: 50,
-      random: () => 0,
-      now: () => 1_700_000_000_000,
-      networkEvents,
-    },
-  );
+  const client = new alive.AliveJobClient({
+    socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=stale",
+    refreshUrl: "/_alive",
+    topics: [{ name: "actions_results:run1:job1", signed: actionsTopic, offset: "" }],
+  });
 
   let stepsChangedCount = 0;
-  const ac = new AbortController();
   client.subscribeStepsChanged(() => {
     stepsChangedCount += 1;
-  }, ac.signal);
+  }, new AbortController().signal);
 
   // First socket fails before opening (expired <head> session).
-  assert.equal(FakeWebSocket.instances.length, 1);
-  FakeWebSocket.instances[0].emitClose(1006);
+  assert.equal(sockets.length, 1);
+  sockets[0].emitClose(1006);
 
-  await delay(40);
+  await clock.advance(200);
   assert.equal(refreshCalls.length, 1);
   assert.equal(refreshCalls[0].url, "https://github.com/_alive");
   assert.equal(refreshCalls[0].init.method, "POST");
   assert.equal(refreshCalls[0].init.mode, "same-origin");
   assert.equal(refreshCalls[0].init.headers["GitHub-Verified-Fetch"], "true");
 
-  assert.equal(FakeWebSocket.instances.length, 2);
-  const ws2 = FakeWebSocket.instances[1];
+  assert.equal(sockets.length, 2);
+  const ws2 = sockets[1];
   assert.equal(new URL(ws2.url).searchParams.get("session"), "fresh-1");
   ws2.emitOpen();
   ws2.emitMessage({ e: "ack", off: "200-0", health: true });
@@ -345,10 +391,10 @@ test("AliveJobClient refreshes URL via POST /_alive on expired token and preserv
 
   // Policy violation (1008) forces a refresh and resubscribes with saved offset 205-0.
   ws2.emitClose(1008, "Session expired");
-  await delay(40);
+  await clock.advance(200);
   assert.equal(refreshCalls.length, 2);
-  assert.equal(FakeWebSocket.instances.length, 3);
-  const ws3 = FakeWebSocket.instances[2];
+  assert.equal(sockets.length, 3);
+  const ws3 = sockets[2];
   assert.equal(new URL(ws3.url).searchParams.get("session"), "fresh-2");
   assert.equal(new URL(ws3.url).searchParams.get("p"), "0_1700000000.1");
   ws3.emitOpen();
@@ -361,35 +407,26 @@ test("AliveJobClient refreshes URL via POST /_alive on expired token and preserv
 });
 
 test("AliveJobClient auto-closes shortly after check_runs reports completed", async () => {
-  const { alive } = await modulesReady;
-  FakeWebSocket.instances = [];
+  const { aliveSource } = await bundlesReady;
+  const { alive, sockets, clock } = createAliveHarness(aliveSource);
   const actionsTopic = signTopic("actions_results:run1:job1");
   const checkRunTopic = signTopic("check_runs:123");
-  const networkEvents = new EventTarget();
 
-  const client = new alive.AliveJobClient(
-    {
-      socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=live",
-      refreshUrl: "/_alive",
-      topics: [
-        { name: "actions_results:run1:job1", signed: actionsTopic, offset: "" },
-        { name: "check_runs:123", signed: checkRunTopic, offset: "" },
-      ],
-    },
-    {
-      WebSocket: FakeWebSocket,
-      origin: "https://github.com",
-      completionCloseDelayMs: 25,
-      networkEvents,
-    },
-  );
+  const client = new alive.AliveJobClient({
+    socketUrl: "wss://alive.github.com/_sockets/u/42/ws?session=live",
+    refreshUrl: "/_alive",
+    topics: [
+      { name: "actions_results:run1:job1", signed: actionsTopic, offset: "" },
+      { name: "check_runs:123", signed: checkRunTopic, offset: "" },
+    ],
+  });
 
   let stepsChangedCount = 0;
   client.subscribeStepsChanged(() => {
     stepsChangedCount += 1;
   }, new AbortController().signal);
 
-  const ws = FakeWebSocket.instances[0];
+  const ws = sockets[0];
   ws.emitOpen();
   ws.emitMessage({
     e: "msg",
@@ -400,15 +437,21 @@ test("AliveJobClient auto-closes shortly after check_runs reports completed", as
   assert.equal(stepsChangedCount, 1);
   assert.equal(ws.closedWith, null, "grace period allows trailing messages");
 
-  await delay(50);
+  await clock.advance(2_000);
   assert.deepEqual(ws.closedWith, { code: 1000, reason: "" });
 });
 
 test("content script stays idle when disabled and opens direct Alive socket only on live jobs", async () => {
-  const { contentScript } = await modulesReady;
+  const { contentScript } = await bundlesReady;
 
   async function runContentScenario({ enabled, jobStatus }) {
-    FakeWebSocket.instances = [];
+    const sockets = [];
+    class TrackedWebSocket extends FakeWebSocket {
+      constructor(url) {
+        super(url);
+        sockets.push(this);
+      }
+    }
     const observers = [];
     const mounts = [];
     let unmounts = 0;
@@ -452,7 +495,7 @@ test("content script stays idle when disabled and opens direct Alive socket only
       window: windowObj,
       location,
       URL,
-      WebSocket: FakeWebSocket,
+      WebSocket: TrackedWebSocket,
       atob: (v) => Buffer.from(v, "base64").toString("utf8"),
       fetch: async () => {
         throw new Error("unexpected fetch");
@@ -530,7 +573,7 @@ test("content script stays idle when disabled and opens direct Alive socket only
       get reloads() {
         return reloads;
       },
-      sockets: FakeWebSocket.instances,
+      sockets,
       changeEnabled(value) {
         settingsChanged({ viewerEnabled: { newValue: value } }, "sync");
       },

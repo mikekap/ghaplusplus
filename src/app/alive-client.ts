@@ -20,19 +20,6 @@ export interface LiveLogStream {
   close(): void;
 }
 
-export interface AliveClientOptions {
-  WebSocket?: typeof WebSocket;
-  fetch?: typeof fetch;
-  origin?: string;
-  connectTimeoutMs?: number;
-  baseRetryDelayMs?: number;
-  maxRetryDelayMs?: number;
-  completionCloseDelayMs?: number;
-  random?: () => number;
-  now?: () => number;
-  networkEvents?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
-}
-
 interface AliveAckFrame {
   e: "ack";
   off?: string;
@@ -121,17 +108,6 @@ export function extractJobLiveConfig(
 
 /** Direct WebSocket client for GitHub's Alive service, scoped to one live job. */
 export class AliveJobClient implements LiveLogStream {
-  private readonly WebSocketCtor: typeof WebSocket;
-  private readonly fetchFn: typeof fetch;
-  private readonly origin: string;
-  private readonly connectTimeoutMs: number;
-  private readonly baseRetryDelayMs: number;
-  private readonly maxRetryDelayMs: number;
-  private readonly completionCloseDelayMs: number;
-  private readonly random: () => number;
-  private readonly now: () => number;
-  private readonly networkEvents: Pick<EventTarget, "addEventListener" | "removeEventListener"> | null;
-
   private readonly topics = new Map<string, AliveTopic>();
   private readonly stepsChangedListeners = new Set<() => void>();
   private readonly stepLogListeners = new Map<string, Set<(event: GitHubLiveLogEvent) => void>>();
@@ -149,27 +125,16 @@ export class AliveJobClient implements LiveLogStream {
   private offline = false;
   private closed = false;
 
-  constructor(config: JobLiveConfig, options: AliveClientOptions = {}) {
-    this.WebSocketCtor = options.WebSocket ?? WebSocket;
-    this.fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.origin = options.origin ?? location.origin;
-    this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
-    this.baseRetryDelayMs = options.baseRetryDelayMs ?? BASE_RETRY_DELAY_MS;
-    this.maxRetryDelayMs = options.maxRetryDelayMs ?? MAX_RETRY_DELAY_MS;
-    this.completionCloseDelayMs = options.completionCloseDelayMs ?? COMPLETION_CLOSE_DELAY_MS;
-    this.random = options.random ?? Math.random;
-    this.now = options.now ?? Date.now;
-    this.networkEvents = options.networkEvents ?? (typeof window !== "undefined" ? window : null);
-
+  constructor(config: JobLiveConfig) {
     this.socketUrl = config.socketUrl;
     this.refreshUrl = config.refreshUrl;
-    this.presenceId = `${Math.round(0x7fffffff * this.random())}_${Math.round(this.now() / 1000)}`;
+    this.presenceId = `${Math.round(0x7fffffff * Math.random())}_${Math.round(Date.now() / 1000)}`;
     for (const topic of config.topics) {
       this.topics.set(topic.name, { ...topic });
     }
 
-    this.networkEvents?.addEventListener("online", this.handleOnline);
-    this.networkEvents?.addEventListener("offline", this.handleOffline);
+    window.addEventListener("online", this.handleOnline);
+    window.addEventListener("offline", this.handleOffline);
     this.openSocket();
   }
 
@@ -210,8 +175,8 @@ export class AliveJobClient implements LiveLogStream {
     this.clearTimers();
     this.refreshController?.abort();
     this.refreshController = null;
-    this.networkEvents?.removeEventListener("online", this.handleOnline);
-    this.networkEvents?.removeEventListener("offline", this.handleOffline);
+    window.removeEventListener("online", this.handleOnline);
+    window.removeEventListener("offline", this.handleOffline);
     this.detachAndCloseSocket(CLOSE_NORMAL);
     this.stepsChangedListeners.clear();
     this.stepLogListeners.clear();
@@ -237,7 +202,7 @@ export class AliveJobClient implements LiveLogStream {
   };
 
   private buildSocketUrl(): string {
-    const url = new URL(this.socketUrl, this.origin);
+    const url = new URL(this.socketUrl, location.origin);
     url.searchParams.set("shared", "false");
     url.searchParams.set("p", `${this.presenceId}.${this.connectionCount}`);
     return url.toString();
@@ -248,7 +213,7 @@ export class AliveJobClient implements LiveLogStream {
 
     let socket: WebSocket;
     try {
-      socket = new this.WebSocketCtor(this.buildSocketUrl());
+      socket = new WebSocket(this.buildSocketUrl());
     } catch {
       this.scheduleReconnect(true);
       return;
@@ -263,7 +228,7 @@ export class AliveJobClient implements LiveLogStream {
       if (this.socket !== socket || opened) return;
       this.detachAndCloseSocket();
       this.scheduleReconnect(true);
-    }, this.connectTimeoutMs);
+    }, CONNECT_TIMEOUT_MS);
 
     socket.onopen = () => {
       if (this.closed || this.socket !== socket) {
@@ -370,7 +335,7 @@ export class AliveJobClient implements LiveLogStream {
     this.completionCloseTimer = setTimeout(() => {
       this.completionCloseTimer = null;
       this.close();
-    }, this.completionCloseDelayMs);
+    }, COMPLETION_CLOSE_DELAY_MS);
   }
 
   private scheduleReconnect(needsRefresh: boolean): void {
@@ -380,10 +345,10 @@ export class AliveJobClient implements LiveLogStream {
     // Recover immediately from an expired <head> token on the first attempt.
     const delay =
       attempt === 0 && needsRefresh && this.refreshUrl
-        ? Math.min(200, this.baseRetryDelayMs)
+        ? Math.min(200, BASE_RETRY_DELAY_MS)
         : Math.min(
-            this.maxRetryDelayMs,
-            this.baseRetryDelayMs * Math.pow(2, attempt) * (1 + 0.1 * this.random()),
+            MAX_RETRY_DELAY_MS,
+            BASE_RETRY_DELAY_MS * Math.pow(2, attempt) * (1 + 0.1 * Math.random()),
           );
 
     this.retryTimer = setTimeout(() => {
@@ -402,7 +367,7 @@ export class AliveJobClient implements LiveLogStream {
     const controller = new AbortController();
     this.refreshController = controller;
     try {
-      const response = await this.fetchFn(new URL(this.refreshUrl, this.origin).toString(), {
+      const response = await fetch(new URL(this.refreshUrl, location.origin).toString(), {
         method: "POST",
         mode: "same-origin",
         headers: { "GitHub-Verified-Fetch": "true" },
