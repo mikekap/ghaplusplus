@@ -1,0 +1,440 @@
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt::Write;
+
+pub const LOG_CHUNK_ROWS: usize = 200;
+pub const MIN_WRAP_COLUMNS: usize = 40;
+pub const LINE_HEIGHT_PX: usize = 18;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    pub timestamp: Option<DateTime<Utc>>,
+    pub html: String,
+    pub visible_columns: usize,
+    pub byte_offset: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct RenderedChunk {
+    pub html: String,
+    pub rows: usize,
+    #[serde(rename = "estimatedHeight")]
+    pub estimated_height: usize,
+}
+
+#[derive(Deserialize)]
+pub struct BackscrollLine {
+    pub id: String,
+    pub line: String,
+}
+
+#[derive(Deserialize)]
+pub struct LiveLogLine {
+    #[serde(rename = "lineID")]
+    pub line_id: String,
+    pub line: String,
+}
+
+pub struct LogParser {
+    pending: Vec<u8>,
+    pending_offset: u64,
+}
+
+impl LogParser {
+    pub fn new(pending_offset: u64) -> Self {
+        Self {
+            pending: Vec::new(),
+            pending_offset,
+        }
+    }
+
+    pub fn parse_line(text: &str, byte_offset: u64) -> LogLine {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let (timestamp, raw_text) = text
+            .split_once(char::is_whitespace)
+            .and_then(|(raw_date, raw_text)| {
+                DateTime::parse_from_rfc3339(raw_date)
+                    .ok()
+                    // split_once consumed the single timestamp separator.
+                    // Everything after it is log content, including spaces.
+                    .map(|date| (Some(date.with_timezone(&Utc)), raw_text))
+            })
+            // Non-timestamped lines are valid GitHub Actions output. Do not
+            // log a warning per line: a 2 MiB range can otherwise flood the
+            // console and starve the page.
+            .unwrap_or((None, text));
+
+        Self::parse_line_with_timestamp(timestamp, raw_text, byte_offset)
+    }
+
+    pub fn parse_line_with_timestamp(
+        timestamp: Option<DateTime<Utc>>,
+        raw_text: &str,
+        byte_offset: u64,
+    ) -> LogLine {
+        let html = ansi_to_html::convert(raw_text)
+            .unwrap_or_else(|_| html_escape::encode_text(raw_text).to_string());
+        let visible_columns = html_visible_columns(&html);
+
+        LogLine {
+            timestamp,
+            html,
+            visible_columns,
+            byte_offset,
+        }
+    }
+
+    pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<LogLine> {
+        self.pending.extend_from_slice(chunk);
+
+        let Some(last_newline) = self.pending.iter().rposition(|byte| *byte == b'\n') else {
+            return Vec::new();
+        };
+
+        let complete = self.pending.drain(..=last_newline).collect::<Vec<_>>();
+        let offset = self.pending_offset;
+        self.pending_offset += complete.len() as u64;
+        Self::convert_lines(&complete, false, offset)
+    }
+
+    pub fn finish(&mut self) -> Vec<LogLine> {
+        let remaining = std::mem::take(&mut self.pending);
+        let offset = self.pending_offset;
+        self.pending_offset += remaining.len() as u64;
+        Self::convert_lines(&remaining, true, offset)
+    }
+
+    fn convert_lines(
+        bytes: &[u8],
+        include_trailing_line: bool,
+        byte_offset: u64,
+    ) -> Vec<LogLine> {
+        if bytes.is_empty() {
+            return Vec::new();
+        }
+
+        let mut output = Vec::new();
+        let mut consumed = 0_u64;
+
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if !line.ends_with(b"\n") && !include_trailing_line {
+                break;
+            }
+
+            let line_offset = byte_offset + consumed;
+            consumed += line.len() as u64;
+            let raw_line = line.strip_suffix(b"\n").unwrap_or(line);
+            let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+            let text = String::from_utf8_lossy(raw_line);
+            output.push(Self::parse_line(&text, line_offset));
+        }
+
+        output
+    }
+}
+
+pub fn backscroll_elements(lines: &[BackscrollLine]) -> Vec<LogLine> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let timestamp = line
+                .id
+                .split_once('-')
+                .and_then(|(timestamp, _)| timestamp.parse::<i64>().ok())
+                .and_then(DateTime::<Utc>::from_timestamp_millis);
+            match timestamp {
+                Some(ts) => LogParser::parse_line_with_timestamp(Some(ts), &line.line, index as u64),
+                None => LogParser::parse_line(&line.line, index as u64),
+            }
+        })
+        .collect()
+}
+
+pub fn backscroll_line_number(line: &BackscrollLine) -> Option<u64> {
+    line.id
+        .split_once('-')
+        .and_then(|(_, line_number)| line_number.parse().ok())
+}
+
+pub fn deduplicate_live_lines(
+    line_ids: &mut HashSet<String>,
+    lines: Vec<LiveLogLine>,
+) -> Vec<BackscrollLine> {
+    let mut lines = lines
+        .into_iter()
+        .filter_map(|line| {
+            line_ids
+                .insert(line.line_id.clone())
+                .then_some(BackscrollLine {
+                    id: line.line_id,
+                    line: line.line,
+                })
+        })
+        .collect::<Vec<_>>();
+    lines.sort_by_key(backscroll_line_number);
+    lines
+}
+
+pub fn render_chunks_from(
+    lines: &[LogLine],
+    start_offset: u64,
+    wrap_columns: usize,
+    line_number_start: Option<u64>,
+) -> Vec<RenderedChunk> {
+    let mut chunks = Vec::new();
+    let mut html = String::new();
+    let mut rows = 0;
+    let mut estimated_height = 0;
+    let wrap_columns = wrap_columns.max(MIN_WRAP_COLUMNS);
+    let mut line_number = line_number_start;
+
+    for line in lines {
+        if line.byte_offset < start_offset {
+            continue;
+        }
+        let estimated_visual_rows = line.visible_columns.div_ceil(wrap_columns).max(1);
+        let wraps = estimated_visual_rows > 1;
+        let timestamp = line
+            .timestamp
+            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+            .unwrap_or_default();
+        let gutter = line_number
+            .map(|num| num.to_string())
+            .unwrap_or_else(|| format!("B{}", line.byte_offset));
+        if let Some(num) = line_number.as_mut() {
+            *num += 1;
+        }
+        let wrap_class = if wraps { " gha-log-line--wrap" } else { "" };
+        let _ = write!(
+            html,
+            "<div class=\"gha-log-line{wrap_class}\" data-offset=\"{gutter}\"><span class=\"gha-log-timestamp\">{timestamp}</span><span class=\"gha-log-content\">{}</span></div>",
+            line.html
+        );
+        rows += 1;
+        estimated_height += estimated_visual_rows * LINE_HEIGHT_PX;
+
+        if rows == LOG_CHUNK_ROWS {
+            chunks.push(RenderedChunk {
+                html: std::mem::take(&mut html),
+                rows,
+                estimated_height,
+            });
+            rows = 0;
+            estimated_height = 0;
+        }
+    }
+
+    if rows != 0 {
+        chunks.push(RenderedChunk {
+            html,
+            rows,
+            estimated_height,
+        });
+    }
+
+    chunks
+}
+
+/// Counts visible text columns in the controlled inline HTML emitted by
+/// `ansi-to-html`. Tags are zero-width and escaped entities occupy one column.
+pub fn html_visible_columns(html: &str) -> usize {
+    let mut columns = 0;
+    let mut cursor = 0;
+
+    while cursor < html.len() {
+        let remainder = &html[cursor..];
+        if remainder.starts_with('<') {
+            let Some(end) = remainder.find('>') else {
+                break;
+            };
+            cursor += end + 1;
+            continue;
+        }
+
+        let unit_len = if remainder.starts_with('&') {
+            remainder.find(';').map_or(1, |end| end + 1)
+        } else {
+            remainder
+                .chars()
+                .next()
+                .expect("cursor is in bounds")
+                .len_utf8()
+        };
+        columns += 1;
+        cursor += unit_len;
+    }
+    columns
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render_chunks(lines: &[LogLine], wrap_columns: usize) -> Vec<RenderedChunk> {
+        render_chunks_from(lines, 0, wrap_columns, Some(1))
+    }
+
+    #[test]
+    fn buffers_partial_lines() {
+        let mut parser = LogParser::new(0);
+        assert!(parser.push_bytes(b"hel").is_empty());
+
+        let lines = parser.push_bytes(b"lo\nworld");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].html, "hello");
+        assert_eq!(lines[0].byte_offset, 0);
+        assert_eq!(lines[0].visible_columns, 5);
+
+        let lines = parser.finish();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].html, "world");
+        assert_eq!(lines[0].byte_offset, 6);
+    }
+
+    #[test]
+    fn parses_bom_prefixed_timestamp() {
+        let line = LogParser::parse_line("\u{feff}2026-05-17T06:16:09.07823Z   hello", 42);
+        assert_eq!(
+            line.timestamp.expect("parsed timestamp").timestamp_millis(),
+            1_778_998_569_078
+        );
+        assert_eq!(line.html, "  hello");
+        assert_eq!(line.visible_columns, 7);
+        assert_eq!(line.byte_offset, 42);
+    }
+
+    #[test]
+    fn keeps_non_timestamped_output_without_logging() {
+        let line = LogParser::parse_line("plain output", 7);
+        assert_eq!(line.timestamp, None);
+        assert_eq!(line.html, "plain output");
+        assert_eq!(line.visible_columns, 12);
+        assert_eq!(line.byte_offset, 7);
+    }
+
+    #[test]
+    fn preserves_backscroll_timestamp_and_starting_line_number() {
+        let response = [
+            BackscrollLine {
+                id: "1786507993989-417".into(),
+                line: "\x1b[36;1mdocker run \\\x1b[0m".into(),
+            },
+            BackscrollLine {
+                id: "invalid".into(),
+                line: "plain output".into(),
+            },
+        ];
+        let lines = backscroll_elements(&response);
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].timestamp.expect("parsed timestamp").timestamp_millis(),
+            1_786_507_993_989
+        );
+        assert!(lines[0].html.contains("docker run"));
+        assert_eq!(lines[1].timestamp, None);
+        assert_eq!(lines[1].html, "plain output");
+        assert_eq!(backscroll_line_number(&response[0]), Some(417));
+        let chunks = render_chunks_from(&lines, 0, 80, Some(417));
+        assert!(chunks[0].html.contains("data-offset=\"417\""));
+        assert!(chunks[0].html.contains("data-offset=\"418\""));
+    }
+
+    #[test]
+    fn deduplicates_and_orders_live_lines() {
+        let mut line_ids = HashSet::from(["1786507993989-41".into()]);
+        let lines = deduplicate_live_lines(
+            &mut line_ids,
+            vec![
+                LiveLogLine {
+                    line_id: "1786507993989-43".into(),
+                    line: "third".into(),
+                },
+                LiveLogLine {
+                    line_id: "1786507993989-41".into(),
+                    line: "duplicate".into(),
+                },
+                LiveLogLine {
+                    line_id: "1786507993989-42".into(),
+                    line: "second".into(),
+                },
+            ],
+        );
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(backscroll_line_number(&lines[0]), Some(42));
+        assert_eq!(backscroll_line_number(&lines[1]), Some(43));
+        assert!(line_ids.contains("1786507993989-41"));
+        assert!(line_ids.contains("1786507993989-42"));
+        assert!(line_ids.contains("1786507993989-43"));
+    }
+
+    #[test]
+    fn counts_visible_html_columns() {
+        assert_eq!(
+            html_visible_columns("<span style='color:var(--red,#a00)'>&lt;abc&gt;</span>"),
+            5,
+        );
+    }
+
+    #[test]
+    fn marks_long_lines_for_browser_wrapping() {
+        let line = LogLine {
+            timestamp: Some(DateTime::from_timestamp_millis(1).unwrap()),
+            html: "a".repeat(41),
+            visible_columns: 41,
+            byte_offset: 99,
+        };
+        let chunks = render_chunks(&[line], 40);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].rows, 1);
+        assert_eq!(chunks[0].estimated_height, 36);
+        assert!(chunks[0].html.contains("data-offset=\"1\""));
+        assert!(chunks[0].html.contains("gha-log-line--wrap"));
+    }
+
+    #[test]
+    fn numbers_lines_across_render_chunks() {
+        let timestamp = DateTime::from_timestamp_millis(1).unwrap();
+        let lines = (0..LOG_CHUNK_ROWS as u64 + 1)
+            .map(|offset| LogLine {
+                timestamp: Some(timestamp),
+                html: "line".into(),
+                visible_columns: 4,
+                byte_offset: offset,
+            })
+            .collect::<Vec<_>>();
+
+        let chunks = render_chunks_from(&lines, 0, 80, Some(417));
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks[0].html.contains("data-offset=\"616\""));
+        assert!(chunks[1].html.contains("data-offset=\"617\""));
+    }
+
+    #[test]
+    fn renders_only_the_view_window() {
+        let timestamp = DateTime::from_timestamp_millis(1).unwrap();
+        let lines = vec![
+            LogLine {
+                timestamp: Some(timestamp),
+                html: "old".into(),
+                visible_columns: 3,
+                byte_offset: 10,
+            },
+            LogLine {
+                timestamp: Some(timestamp),
+                html: "current".into(),
+                visible_columns: 7,
+                byte_offset: 20,
+            },
+        ];
+
+        let chunks = render_chunks_from(&lines, 20, 80, None);
+        assert_eq!(chunks.len(), 1);
+        assert!(!chunks[0].html.contains("old"));
+        assert!(chunks[0].html.contains("current"));
+        assert!(chunks[0].html.contains("data-offset=\"B20\""));
+    }
+}
