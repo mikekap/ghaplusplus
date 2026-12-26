@@ -31,11 +31,11 @@ function keepHeadersSticky(host: HTMLElement): () => void {
   style.textContent = [
     ".js-header-wrapper { position: sticky !important; top: 0 !important; z-index: 32 !important; }",
     ".PageLayout-header { position: sticky !important; top: var(--gha-global-header-height, 0px) !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; }",
+    ".PageLayout-header .PageHeader-actions { display: flex !important; align-items: center !important; gap: 8px !important; }",
     ".PageLayout .PageLayout-pane--sticky { top: var(--gha-page-header-bottom, 0px) !important; max-height: calc(100dvh - var(--gha-page-header-bottom, 0px)) !important; }",
     ".PageLayout-content { padding-top: 0 !important; }",
     "#logs { border-top: 0 !important; border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }",
-    ".js-checks-log-toolbar { position: sticky !important; top: var(--gha-page-header-bottom, 0px) !important; z-index: 20 !important; border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }",
-    ".js-checks-log-toolbar::after { display: none !important; }",
+    ".js-checks-log-toolbar { display: none !important; }",
   ].join("\n");
   document.head.append(style);
 
@@ -46,9 +46,8 @@ function keepHeadersSticky(host: HTMLElement): () => void {
     frame = 0;
     const globalHeader = document.querySelector<HTMLElement>(".js-header-wrapper");
     const pageHeader = document.querySelector<HTMLElement>(".PageLayout-header");
-    const toolbar = document.querySelector<HTMLElement>(".js-checks-log-toolbar");
 
-    for (const element of [globalHeader, pageHeader, toolbar]) {
+    for (const element of [globalHeader, pageHeader]) {
       if (element && !observed.has(element)) {
         resizeObserver.observe(element);
         observed.add(element);
@@ -61,11 +60,7 @@ function keepHeadersSticky(host: HTMLElement): () => void {
     const pageHeaderHeight = pageHeader
       ? Math.max(0, Math.floor(pageHeader.getBoundingClientRect().height))
       : 0;
-    const toolbarHeight = toolbar
-      ? Math.max(0, Math.floor(toolbar.getBoundingClientRect().height))
-      : 0;
     const pageHeaderBottom = globalHeaderHeight + pageHeaderHeight;
-    const stepStickyTop = pageHeaderBottom + toolbarHeight;
 
     document.documentElement.style.setProperty(
       "--gha-global-header-height",
@@ -75,7 +70,7 @@ function keepHeadersSticky(host: HTMLElement): () => void {
       "--gha-page-header-bottom",
       `${pageHeaderBottom}px`,
     );
-    host.style.setProperty("--gha-step-sticky-top", `${stepStickyTop}px`);
+    host.style.setProperty("--gha-step-sticky-top", `${pageHeaderBottom}px`);
   };
 
   const schedule = (): void => {
@@ -97,6 +92,35 @@ function keepHeadersSticky(host: HTMLElement): () => void {
   };
 }
 
+function mountHeaderActions(): { container: HTMLElement; dispose: () => void } {
+  const container = document.createElement("div");
+  container.className = "gha-plusplus-log-actions";
+  container.style.cssText = "display: flex; gap: 8px; align-items: center;";
+
+  const attach = (): void => {
+    const headerActions = document.querySelector<HTMLElement>(
+      ".PageLayout-header .PageHeader-actions",
+    );
+    if (!headerActions) return;
+    if (container.parentElement !== headerActions) {
+      headerActions.prepend(container);
+    }
+  };
+
+  const pageHeader = document.querySelector(".PageLayout-header");
+  const observer = new MutationObserver(attach);
+  if (pageHeader) observer.observe(pageHeader, { childList: true, subtree: true });
+  attach();
+
+  return {
+    container,
+    dispose: () => {
+      observer.disconnect();
+      container.remove();
+    },
+  };
+}
+
 export function prepareScrollRestoration(): void {
   if (JOB_PATH.test(location.pathname) && document.readyState !== "complete") {
     pendingScrollRestorationFloor = createScrollRestorationFloor();
@@ -104,7 +128,6 @@ export function prepareScrollRestoration(): void {
 }
 
 export function mountJobLogApp(
-  search: HTMLElement,
   logContainer: HTMLElement,
   stepsUrl: string,
   liveStream: LiveLogStream | null,
@@ -119,9 +142,6 @@ export function mountJobLogApp(
     scrollRestorationFloor = null;
   };
 
-  search.replaceChildren();
-  search.className = "gha-plusplus-log-actions";
-  search.style.cssText = "display: flex; gap: 8px; align-items: center;";
   logContainer.replaceChildren();
   host.dataset.ghaPlusplusApp = "";
 
@@ -133,12 +153,13 @@ export function mountJobLogApp(
   logContainer.insertAdjacentElement("afterend", host);
 
   const disposeStickyHeaders = keepHeadersSticky(host);
+  const headerActions = mountHeaderActions();
   const root = createRoot(mountPoint);
   root.render(
     <JobLogApp
       stepsUrl={stepsUrl}
       liveStream={liveStream}
-      actions={search}
+      actions={headerActions.container}
       host={host}
       onInitialLogsReady={removeScrollRestorationFloor}
     />,
@@ -151,6 +172,7 @@ export function mountJobLogApp(
     liveStream?.close();
     removeScrollRestorationFloor();
     observer.disconnect();
+    headerActions.dispose();
     disposeStickyHeaders();
     root.unmount();
     host.remove();

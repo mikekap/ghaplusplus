@@ -203,7 +203,7 @@ export function JobLogApp({
   const actionsPortal = createPortal(
     <>
       <button
-        className="Button Button--secondary Button--small"
+        className="Button Button--secondary Button--medium"
         type="button"
         onClick={() => {
           const nextTimestampsShown = !timestampsShown;
@@ -215,7 +215,7 @@ export function JobLogApp({
         {timestampsShown ? "Hide timestamps" : "Show timestamps"}
       </button>
       <button
-        className="Button Button--secondary Button--small"
+        className="Button Button--secondary Button--medium"
         type="button"
         disabled={!rawLogsUrl}
         onClick={() => {
