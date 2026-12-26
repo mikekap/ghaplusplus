@@ -13,16 +13,9 @@ export class LogSource {
 
 export class LogView {
   private constructor();
-  initialize_window(): unknown;
-  expand_to_source_start(): unknown;
-  render_current(): unknown;
-  set_wrap_columns(wrapColumns: number): unknown;
-  free(): void;
-}
-
-export class LogParser {
-  constructor(discardFirstLine: boolean);
-  push(chunk: Uint8Array): unknown[];
-  finish(): unknown[];
+  initialize_window(): RenderedLog;
+  expand_to_source_start(): RenderedLog;
+  render_current(): RenderedLog;
+  set_wrap_columns(wrapColumns: number): RenderedLog;
   free(): void;
 }
