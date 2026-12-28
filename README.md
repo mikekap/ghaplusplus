@@ -1,57 +1,34 @@
 # GHA++
 
-A Chrome extension that replaces the GitHub Actions job log viewer with a
-React interface backed by Rust/WebAssembly workers. Built to keep large logs
-responsive and make live output easier to follow.
+A Chrome extension to make Github actions better in the browser!
 
 ## Features
 
-- Background log loading, with opened steps moved to the front of the queue.
-- Collapsible steps that retain their rendered logs, with sticky headers and
-  shortcuts to the top and bottom.
-- ANSI colors, optional timestamps, and line numbers that stay out of copied text.
-- Incremental loading of older output for completed logs.
-- Backscroll and live output for running steps, plus step-status updates.
-- A **Follow** toggle for live steps that keeps the latest output in view with
-  a 10% viewport gap below the step. Following opens the step; only one step
-  follows at a time. It stops on completion, collapse, or use of the navigation
-  actions. Click **Following** to turn it off.
-- A link to GitHub's raw logs and a popup toggle to enable or disable the viewer.
+- Non-virtualized rendering of the logs. Virtualization is handled by the browser itself via `content-visibility: auto`.
+- Browser-search works normally.
+- Less smooth scrolling which makes the UI feel snappier.
+- Eager & background log loading so you don't have to wait for 3 spinners (just 2 for now).
+- Relative timestamps for showing timestamps!
+- Full log viewer for huge logs (up to what your browser supports).
+- Links to the PR for all job pages, not just those with ?pr= in the URL.
 
-## Build and install
+## Installing
 
-You need Chrome, Node.js with npm, and a Rust toolchain installed through rustup.
-Make sure `cargo` and `rustup` are on your `PATH`. `wasm-pack` is included in the
-npm dependencies.
+Get the extension on the [Chrome Web Store](https://chromewebstore.google.com/detail/gha++/dhpdanpjfagcbfkjcblfeiicloajfbgc)!
 
-```sh
-git clone https://github.com/mikekap/ghaplusplus.git
-cd ghaplusplus
-npm ci
-rustup target add wasm32-unknown-unknown
-npm run build
-```
-
-Then load the extension:
-
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select the repository directory, not `dist/`.
-3. Open a GitHub Actions job page while signed in to GitHub.
-
-The viewer runs on job URLs shaped like:
-
-```text
-https://github.com/<owner>/<repo>/actions/runs/<run-id>/job/<job-id>
-```
-
-It also handles GitHub's navigation between job pages. Use the extension popup
-or options page to toggle the viewer; changing the setting reloads GitHub tabs
-where the content script is running. No personal access token is required.
+Each commit on master also creates an extension zip. To install it:
+ - Download the ZIP for a particular commit from the `Artifacts` section.
+ - Unzip it.
+ - Open `chrome://extensions` and click `Load Unpacked`.
+ - Point it at the folder.
 
 ## Development
 
+Most of the code was written with LLM support. If you're considering local development, I recommend this approach as well! All PRs do need actual human review; this is not a factory-style project.
+
+Building:
 ```sh
-npm run build                          # Build WASM, copy React, compile TypeScript
+npm run build                          # Build WASM & TypeScript
 npm run check                          # Type-check without emitting files
 npm run watch                          # Watch TypeScript changes only
 cargo test --manifest-path wasm/Cargo.toml
@@ -60,43 +37,6 @@ cargo test --manifest-path wasm/Cargo.toml
 Run a full build first. After editing Rust, run `npm run build:wasm` or the full
 build again. After rebuilding, reload the extension in `chrome://extensions`
 and refresh the GitHub page. Generated files in `dist/` are not committed.
-
-## Continuous integration
-
-[GitHub Actions](https://github.com/mikekap/ghaplusplus/actions/workflows/ci.yml)
-runs Rust tests and builds the extension on pushes to `master` and pull requests.
-You can also start it manually from the Actions tab.
-
-Each successful run uploads a `ghaplusplus-<commit>` artifact. Download its ZIP
-for the Chrome Web Store, or extract it and use **Load unpacked** in Chrome.
-The archive contains the manifest, icons, HTML, and compiled JavaScript/WASM.
-
-## How it works
-
-| File | Responsibility |
-| --- | --- |
-| `src/content.ts` | Detects GitHub job pages, reads live socket config, and mounts the app. |
-| `src/app/` | React UI, load prioritization, DOM-owning log clients, status refreshes, and following. |
-| `src/app/alive-client.ts` | Direct WebSocket client for GitHub's Alive service, scoped to active jobs. |
-| `src/worker-host.ts` | Relays messages through an extension iframe to a dedicated log worker. |
-| `src/log-worker.ts` | Coordinates fetching, Rust log sources and views, and batched render updates. |
-| `src/log-protocol.d.ts` | Shared TypeScript message definitions. |
-| `wasm/src/` | Log fetching, parsing, live-line deduplication, and HTML rendering. |
-
-Completed logs are fetched in ranges. Running steps use GitHub's JSON backscroll
-endpoint and receive live lines directly over a WebSocket to `wss://alive.github.com`
-using the page's signed socket URL and `actions_results` channel token. Step-change
-events trigger a metadata refresh while retaining existing log views.
-
-The Alive WebSocket is opened only on job pages that are not yet completed,
-refreshes expired session URLs via `POST /_alive`, preserves offsets across
-reconnects, and closes automatically once the job finishes or when navigating
-away. No `MAIN`-world content script or `SharedWorker` monkey-patching is used.
-
-The popup and options toggle control the viewer. Open GitHub pages reload when
-the setting changes; disabled pages do not mount the viewer or open a WebSocket.
-
-Historical protocol investigation is in [LIVE-SOCKET.md](LIVE-SOCKET.md).
 
 ## Privacy and troubleshooting
 
