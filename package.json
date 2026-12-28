@@ -1,6 +1,6 @@
 {
   "name": "ghaplusplus",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "build": "npm run build:wasm && npm run build:js",
