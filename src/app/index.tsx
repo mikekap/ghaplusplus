@@ -29,48 +29,37 @@ window.addEventListener(
 function keepHeadersSticky(host: HTMLElement): () => void {
   const style = document.createElement("style");
   style.textContent = [
-    ".js-header-wrapper { position: sticky !important; top: 0 !important; z-index: 32 !important; }",
-    ".PageLayout-header { position: sticky !important; top: var(--gha-global-header-height, 0px) !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; }",
+    ".PageLayout-header { position: sticky !important; top: 0 !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; border-bottom: 1px solid var(--borderColor-muted, #21262d) !important; padding-top: 8px !important; padding-bottom: 8px !important; }",
     ".PageLayout-header .PageHeader-actions { display: flex !important; align-items: center !important; gap: 8px !important; }",
     ".PageLayout .PageLayout-pane--sticky { top: var(--gha-page-header-bottom, 0px) !important; max-height: calc(100dvh - var(--gha-page-header-bottom, 0px)) !important; }",
     ".PageLayout-content { padding-top: 0 !important; }",
-    "#logs { border-top: 0 !important; border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }",
+    ".js-selected-check-run { background: transparent !important; }",
+    "#logs { border: 0 !important; border-radius: 0 !important; background: transparent !important; }",
     ".js-checks-log-toolbar { display: none !important; }",
   ].join("\n");
   document.head.append(style);
 
   let frame = 0;
-  const observed = new Set<Element>();
+  let observedPageHeader: Element | null = null;
 
   const update = (): void => {
     frame = 0;
-    const globalHeader = document.querySelector<HTMLElement>(".js-header-wrapper");
     const pageHeader = document.querySelector<HTMLElement>(".PageLayout-header");
-
-    for (const element of [globalHeader, pageHeader]) {
-      if (element && !observed.has(element)) {
-        resizeObserver.observe(element);
-        observed.add(element);
-      }
+    if (pageHeader && pageHeader !== observedPageHeader) {
+      if (observedPageHeader) resizeObserver.unobserve(observedPageHeader);
+      resizeObserver.observe(pageHeader);
+      observedPageHeader = pageHeader;
     }
 
-    const globalHeaderHeight = globalHeader
-      ? Math.max(0, Math.floor(globalHeader.getBoundingClientRect().height))
-      : 0;
     const pageHeaderHeight = pageHeader
       ? Math.max(0, Math.floor(pageHeader.getBoundingClientRect().height))
       : 0;
-    const pageHeaderBottom = globalHeaderHeight + pageHeaderHeight;
 
     document.documentElement.style.setProperty(
-      "--gha-global-header-height",
-      `${globalHeaderHeight}px`,
-    );
-    document.documentElement.style.setProperty(
       "--gha-page-header-bottom",
-      `${pageHeaderBottom}px`,
+      `${pageHeaderHeight}px`,
     );
-    host.style.setProperty("--gha-step-sticky-top", `${pageHeaderBottom}px`);
+    host.style.setProperty("--gha-step-sticky-top", `${pageHeaderHeight}px`);
   };
 
   const schedule = (): void => {
@@ -84,9 +73,8 @@ function keepHeadersSticky(host: HTMLElement): () => void {
   return () => {
     window.removeEventListener("resize", schedule);
     resizeObserver.disconnect();
-    observed.clear();
+    observedPageHeader = null;
     if (frame) window.cancelAnimationFrame(frame);
-    document.documentElement.style.removeProperty("--gha-global-header-height");
     document.documentElement.style.removeProperty("--gha-page-header-bottom");
     style.remove();
   };
