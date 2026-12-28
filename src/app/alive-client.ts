@@ -23,6 +23,18 @@ interface AliveFrame {
 
 const RECONNECT_DELAY_MS = 1_000;
 
+export function isAllowedAliveSocketUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return (
+      url.protocol === "wss:"
+      && (url.hostname === "github.com" || url.hostname.endsWith(".github.com"))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function parseAliveTopic(signed: string): AliveTopic | null {
   const separator = signed.indexOf("--");
   if (separator <= 0 || separator >= signed.length - 2) return null;
@@ -141,7 +153,7 @@ export class AliveClient {
           headers: { "GitHub-Verified-Fetch": "true" },
         });
         const nextUrl = res.ok ? (await res.text()).trim() : "";
-        if (/^wss?:\/\//i.test(nextUrl)) this.socketUrl = nextUrl;
+        if (isAllowedAliveSocketUrl(nextUrl)) this.socketUrl = nextUrl;
       } catch {
         // Retry on the next close.
       }

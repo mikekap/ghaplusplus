@@ -140,7 +140,7 @@ export function JobLogApp({
       if (stepLogUrl) {
         const url = new URL(stepLogUrl, location.origin);
         const rawLogsPath = url.pathname.replace(/\/logs\/\d+\/?$/, "/logs");
-        if (rawLogsPath !== url.pathname) {
+        if (url.origin === location.origin && rawLogsPath !== url.pathname) {
           url.pathname = rawLogsPath;
           url.search = "";
           url.hash = "";
