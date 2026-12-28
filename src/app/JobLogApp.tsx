@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { LiveLogStream } from "./alive-client";
 import { LogLoadPrioritizer } from "./prioritizer";
@@ -25,6 +25,10 @@ export interface JobLogAppProps {
   onInitialLogsReady: () => void;
 }
 
+function stepKey(step: JobStep, index: number): string {
+  return step.id ?? step.log_url ?? `step-${step.number ?? index}`;
+}
+
 export function JobLogApp({
   stepsUrl,
   liveStream,
@@ -35,9 +39,30 @@ export function JobLogApp({
   const [state, setState] = useState<JobLogState>({ status: "loading" });
   const [initialLoadsComplete, setInitialLoadsComplete] = useState(false);
   const [timestampsShown, setTimestampsShown] = useState(false);
-  const [followedStep, setFollowedStep] = useState<string | null>(null);
+  const [following, setFollowing] = useState(() => liveStream !== null);
   const [pageLoadComplete, setPageLoadComplete] = useState(document.readyState === "complete");
   const scrollFloorRemoved = useRef(false);
+
+  const handleFollow = useCallback(() => setFollowing(true), []);
+  const handleStopFollowing = useCallback(() => setFollowing(false), []);
+
+  const activeLiveStepKey =
+    state.status === "ready"
+      ? (() => {
+          const inProgressIndex = state.steps.findIndex((step) => step.status === "in_progress");
+          if (inProgressIndex >= 0) return stepKey(state.steps[inProgressIndex], inProgressIndex);
+          const liveIndex = state.steps.findIndex((step) => isLiveStep(step));
+          return liveIndex >= 0 ? stepKey(state.steps[liveIndex], liveIndex) : null;
+        })()
+      : null;
+
+  const isJobLive =
+    liveStream !== null
+    && (state.status !== "ready" || activeLiveStepKey !== null || state.steps.length === 0);
+
+  useEffect(() => {
+    if (!isJobLive && following) setFollowing(false);
+  }, [following, isJobLive]);
 
   useEffect(() => {
     if (pageLoadComplete) return undefined;
@@ -79,6 +104,7 @@ export function JobLogApp({
     const controller = new AbortController();
     const { signal } = controller;
     setInitialLoadsComplete(false);
+    setFollowing(liveStream !== null);
     const prioritizer = new LogLoadPrioritizer(signal, () => {
       if (!signal.aborted) setInitialLoadsComplete(true);
     });
@@ -182,15 +208,16 @@ export function JobLogApp({
         </div>
         <div className="gha-steps">
           {state.steps.map((step, index) => {
-            const key = step.id ?? step.log_url ?? `step-${index}`;
+            const key = stepKey(step, index);
             return (
               <StepLogView
                 key={key}
                 step={step}
                 index={index}
-                following={followedStep === key}
-                onFollow={() => setFollowedStep(key)}
-                onStopFollowing={() => setFollowedStep(null)}
+                isActiveLiveStep={key === activeLiveStepKey}
+                following={following && key === activeLiveStepKey}
+                onFollow={handleFollow}
+                onStopFollowing={handleStopFollowing}
               />
             );
           })}
@@ -202,6 +229,17 @@ export function JobLogApp({
   const rawLogsUrl = state.status === "ready" ? state.rawLogsUrl : null;
   const actionsPortal = createPortal(
     <>
+      {isJobLive && (
+        <button
+          className={`Button Button--medium ${following ? "Button--primary" : "Button--secondary"}`}
+          type="button"
+          aria-pressed={following}
+          title={following ? "Stop following live output" : "Jump to and follow live output"}
+          onClick={() => setFollowing((value) => !value)}
+        >
+          {following ? "Following" : "Follow"}
+        </button>
+      )}
       <button
         className="Button Button--secondary Button--medium"
         type="button"

@@ -3,6 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LogViewClient } from "./worker-client";
 
 const QUEUED_STEP_STATUSES = ["queued", "requested", "pending", "waiting"];
+const FOLLOW_BOTTOM_MARGIN_RATIO = 0.1;
+const FOLLOW_REENGAGE_ABOVE_ANCHOR_PX = 80;
+const FOLLOW_REENGAGE_BELOW_VIEWPORT_PX = 32;
 
 export interface JobStep extends GitHubJobStep {
   logView?: LogViewClient;
@@ -106,6 +109,7 @@ type StepLogState =
 export interface StepLogViewProps {
   step: JobStep;
   index: number;
+  isActiveLiveStep: boolean;
   following: boolean;
   onFollow: () => void;
   onStopFollowing: () => void;
@@ -114,6 +118,7 @@ export interface StepLogViewProps {
 export function StepLogView({
   step,
   index,
+  isActiveLiveStep,
   following,
   onFollow,
   onStopFollowing,
@@ -123,6 +128,8 @@ export function StepLogView({
   const [fetchingPrevious, setFetchingPrevious] = useState(false);
   const logContainer = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
+  const lastScrollY = useRef(window.scrollY);
+  const syncFollow = useRef<(() => void) | null>(null);
   const live = isLiveStep(step);
 
   useLayoutEffect(() => {
@@ -135,6 +142,7 @@ export function StepLogView({
         setState({ status: "error", message: event.message });
         return;
       }
+      syncFollow.current?.();
       setState({
         status: "ready",
         complete: event.complete,
@@ -147,29 +155,104 @@ export function StepLogView({
     if (!collapsed) step.logView?.prioritize();
   }, [collapsed, step.logView]);
 
+  // Auto-expand the active live step whenever following is active (including step handoffs).
+  useEffect(() => {
+    if (following && isActiveLiveStep && collapsed) {
+      setCollapsed(false);
+    }
+  }, [collapsed, following, isActiveLiveStep]);
+
+  // Track active live step: pin bottom edge synchronously before paint while following,
+  // cancel only when scrolled so the bottom edge leaves the viewport, and re-engage when
+  // scrolling back down to the bottom edge.
   useLayoutEffect(() => {
     const target = section.current;
-    if (!following || !live || collapsed || !target) return undefined;
-    let frame = 0;
-    const follow = (): void => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        target.scrollIntoView({ block: "end", inline: "nearest", behavior: "instant" });
-      });
+    if (!isActiveLiveStep || !live || collapsed || !target) return undefined;
+
+    lastScrollY.current = window.scrollY;
+
+    const anchorY = (): number =>
+      window.innerHeight - Math.round(window.innerHeight * FOLLOW_BOTTOM_MARGIN_RATIO);
+
+    let followEdgeY = anchorY();
+
+    const targetScrollY = (edgeY = anchorY()): number =>
+      Math.max(0, Math.round(target.getBoundingClientRect().bottom + window.scrollY - edgeY));
+
+    const scrollToBottom = (allowUpward: boolean): void => {
+      if (!following) return;
+      const edgeY = allowUpward ? anchorY() : followEdgeY;
+      const nextY = targetScrollY(edgeY);
+      if (allowUpward || nextY > window.scrollY) {
+        if (allowUpward) followEdgeY = anchorY();
+        window.scrollTo({ top: nextY, behavior: "instant" });
+        lastScrollY.current = window.scrollY;
+      }
     };
-    const observer = new ResizeObserver(follow);
-    observer.observe(target);
-    // Other steps loading can also move this step's bottom.
-    if (target.parentElement) observer.observe(target.parentElement);
-    window.addEventListener("resize", follow);
-    follow();
+
+    const followDown = (): void => scrollToBottom(false);
+    const stopFollowing = (): void => {
+      syncFollow.current = null;
+      onStopFollowing();
+    };
+
+    syncFollow.current = following ? followDown : null;
+
+    const handleScroll = (): void => {
+      const currentY = window.scrollY;
+      const deltaY = currentY - lastScrollY.current;
+      lastScrollY.current = currentY;
+      if (deltaY === 0) return;
+
+      const bottom = target.getBoundingClientRect().bottom;
+      if (following) {
+        if (deltaY < 0) {
+          if (bottom > window.innerHeight) {
+            stopFollowing();
+          } else {
+            followEdgeY = Math.max(anchorY(), bottom);
+          }
+        }
+        return;
+      }
+
+      if (deltaY > 0 && targetScrollY() > 0) {
+        if (
+          bottom >= anchorY() - FOLLOW_REENGAGE_ABOVE_ANCHOR_PX
+          && bottom <= window.innerHeight + FOLLOW_REENGAGE_BELOW_VIEWPORT_PX
+        ) {
+          onFollow();
+        }
+      }
+    };
+
+    const handleResize = (): void => {
+      followEdgeY = Math.min(window.innerHeight, Math.max(anchorY(), followEdgeY));
+      followDown();
+    };
+
+    const observer = new ResizeObserver(followDown);
+    if (following) {
+      observer.observe(target);
+      if (target.parentElement) observer.observe(target.parentElement);
+      const bottom = target.getBoundingClientRect().bottom;
+      if (bottom < 0 || bottom > window.innerHeight) {
+        scrollToBottom(true);
+      } else {
+        followEdgeY = Math.max(anchorY(), bottom);
+      }
+    }
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("resize", handleResize);
+
     return () => {
+      syncFollow.current = null;
       observer.disconnect();
-      window.removeEventListener("resize", follow);
-      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("resize", handleResize);
     };
-  }, [following, live, collapsed]);
+  }, [collapsed, following, isActiveLiveStep, live, onFollow, onStopFollowing]);
 
   const title = step.name || `Step ${step.number ?? index + 1}`;
   const duration = stepDuration(step);
@@ -226,7 +309,6 @@ export function StepLogView({
     <section
       ref={section}
       className={`gha-step gha-step--${presentation.kind}${logless ? " gha-step--no-log" : ""}`}
-      style={following && live && !collapsed ? { scrollMarginBottom: "10vh" } : undefined}
     >
       <div className="gha-step-title">
         {skipped ? (
@@ -243,7 +325,7 @@ export function StepLogView({
             type="button"
             aria-expanded={!collapsed}
             onClick={() => {
-              if (!collapsed) onStopFollowing();
+              if (!collapsed && following) onStopFollowing();
               setCollapsed((value) => !value);
             }}
           >
@@ -277,27 +359,6 @@ export function StepLogView({
             <a className="gha-step-navigation-link" href="#" onClick={handleScrollClick("end")}>
               ↓ End
             </a>
-            {live && step.logView && (
-              <button
-                className="gha-step-navigation-link gha-step-navigation-button"
-                type="button"
-                aria-pressed={following}
-                title={
-                  following
-                    ? "Stop following this step"
-                    : "Keep this step's latest output in view"
-                }
-                onClick={() => {
-                  if (following) onStopFollowing();
-                  else {
-                    setCollapsed(false);
-                    onFollow();
-                  }
-                }}
-              >
-                {following ? "Following" : "Follow"}
-              </button>
-            )}
           </span>
         )}
       </div>

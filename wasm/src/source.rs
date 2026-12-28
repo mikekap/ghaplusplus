@@ -27,6 +27,25 @@ pub struct ContentRange {
     pub complete: bool,
 }
 
+const MAX_ERROR_BODY_CHARS: usize = 2000;
+
+pub fn format_response_error(context: &str, detail: &str, body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return format!("{context}: {detail}\nResponse body: <empty>");
+    }
+    let mut snippet = String::new();
+    let mut chars = trimmed.chars();
+    for _ in 0..MAX_ERROR_BODY_CHARS {
+        match chars.next() {
+            Some(ch) => snippet.push(ch),
+            None => break,
+        }
+    }
+    let suffix = if chars.next().is_some() { "…" } else { "" };
+    format!("{context}: {detail}\nResponse body:\n{snippet}{suffix}")
+}
+
 /// Parses HTTP `Content-Range` / `Content-Length` metadata into a `ContentRange`.
 pub fn parse_content_range(
     content_range_header: Option<&str>,
@@ -349,17 +368,23 @@ impl LogSource {
             .send()
             .await
             .map_err(request_error)?;
-        if !response.status().is_success() {
-            return Err(JsValue::from_str(&format!(
-                "Backscroll request failed with HTTP {}",
-                response.status()
+        let status = response.status();
+        let body = response.text().await.map_err(request_error)?;
+        if !status.is_success() {
+            return Err(JsValue::from_str(&format_response_error(
+                "Backscroll request failed",
+                &format!("HTTP {status}"),
+                &body,
             )));
         }
 
-        let response = response
-            .json::<BackscrollResponse>()
-            .await
-            .map_err(request_error)?;
+        let response = serde_json::from_str::<BackscrollResponse>(&body).map_err(|error| {
+            JsValue::from_str(&format_response_error(
+                "Backscroll response decode failed",
+                &error.to_string(),
+                &body,
+            ))
+        })?;
         *self.fetched.borrow_mut() = Some(LogData::from_backscroll(&response.lines));
         Ok(())
     }
@@ -466,9 +491,12 @@ async fn fetch_log_range(
         .map_err(request_error)?;
 
     if !response.status().is_success() {
-        return Err(JsValue::from_str(&format!(
-            "Log request failed with HTTP {}",
-            response.status()
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(JsValue::from_str(&format_response_error(
+            "Log request failed",
+            &format!("HTTP {status}"),
+            &body,
         )));
     }
 
@@ -499,7 +527,13 @@ async fn fetch_log_range(
 
 #[cfg(target_arch = "wasm32")]
 fn request_error(error: reqwest::Error) -> JsValue {
-    JsValue::from_str(&format!("Log request failed: {error}"))
+    let mut message = format!("Log request failed: {error}");
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        message.push_str(&format!("\nCaused by: {cause}"));
+        source = cause.source();
+    }
+    JsValue::from_str(&message)
 }
 
 #[cfg(test)]
@@ -680,5 +714,21 @@ mod tests {
         }]);
         assert_eq!(backscroll.line_number_start, Some(10));
         assert!(backscroll.line_ids.contains("1786507993989-10"));
+    }
+
+    #[test]
+    fn formats_response_errors_with_body_snippet() {
+        assert_eq!(
+            format_response_error("Backscroll failed", "EOF", "   "),
+            "Backscroll failed: EOF\nResponse body: <empty>",
+        );
+        assert_eq!(
+            format_response_error("Backscroll failed", "missing field", "{\"error\":\"nope\"}"),
+            "Backscroll failed: missing field\nResponse body:\n{\"error\":\"nope\"}",
+        );
+        let huge = "x".repeat(MAX_ERROR_BODY_CHARS + 50);
+        let formatted = format_response_error("Backscroll failed", "bad json", &huge);
+        assert!(formatted.ends_with('…'));
+        assert!(formatted.len() < huge.len());
     }
 }
