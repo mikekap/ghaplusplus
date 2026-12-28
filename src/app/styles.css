@@ -30,7 +30,7 @@
 .gha-log-line { display: grid; grid-template-columns: 10ch minmax(0, 1fr); min-height: 18px; }
 .gha-log-line::before { border-right: 1px solid var(--borderColor-muted, #21262d); box-sizing: border-box; color: var(--fgColor-muted, #8b949e); content: attr(data-offset); overflow: hidden; padding: 0 10px; text-align: right; text-overflow: ellipsis; user-select: none; white-space: nowrap; }
 .gha-log-timestamp { color: var(--fgColor-muted, #8b949e); display: none; overflow: hidden; padding: 0 10px; text-overflow: ellipsis; user-select: none; white-space: nowrap; }
-:host([data-gha-show-timestamps]) .gha-log-line { grid-template-columns: 10ch 25ch minmax(0, 1fr); }
+:host([data-gha-show-timestamps]) .gha-log-line { grid-template-columns: 10ch 28ch minmax(0, 1fr); }
 :host([data-gha-show-timestamps]) .gha-log-timestamp { display: block; }
 .gha-log-content { min-width: 0; padding: 0 10px; tab-size: 4; white-space: pre; }
 .gha-log-line--wrap .gha-log-content { overflow-wrap: anywhere; white-space: pre-wrap; }

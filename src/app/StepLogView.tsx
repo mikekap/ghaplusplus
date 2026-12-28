@@ -260,21 +260,15 @@ export function StepLogView({
   const skipped = presentation.kind === "skipped";
   const logless = step.logView ? null : presentation;
 
-  const scrollToStep = (position: "start" | "end"): void => {
+  const handleScrollEnd = (event: MouseEvent<HTMLAnchorElement>): void => {
+    event.preventDefault();
     onStopFollowing();
     section.current?.scrollIntoView({
-      block: position,
+      block: "end",
       inline: "nearest",
       behavior: "instant" as ScrollBehavior,
     });
   };
-
-  const handleScrollClick =
-    (position: "start" | "end") =>
-    (event: MouseEvent<HTMLAnchorElement>): void => {
-      event.preventDefault();
-      scrollToStep(position);
-    };
 
   const fetchPrevious = (): void => {
     const view = step.logView;
@@ -353,10 +347,7 @@ export function StepLogView({
                 {fetchingPrevious ? "Loading…" : "↑ Prev"}
               </button>
             )}
-            <a className="gha-step-navigation-link" href="#" onClick={handleScrollClick("start")}>
-              ↑ Top
-            </a>
-            <a className="gha-step-navigation-link" href="#" onClick={handleScrollClick("end")}>
+            <a className="gha-step-navigation-link" href="#" onClick={handleScrollEnd}>
               ↓ End
             </a>
           </span>

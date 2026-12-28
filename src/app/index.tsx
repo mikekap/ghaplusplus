@@ -31,6 +31,11 @@ function keepHeadersSticky(host: HTMLElement): () => void {
   style.textContent = [
     ".PageLayout-header { position: sticky !important; top: 0 !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; border-bottom: 1px solid var(--borderColor-muted, #21262d) !important; padding-top: 8px !important; padding-bottom: 8px !important; }",
     ".PageLayout-header .PageHeader-actions { display: flex !important; align-items: center !important; gap: 8px !important; }",
+    ".PageHeader .PageHeader-contextBar .PageHeader-parentLink { flex: 0 0 auto !important; }",
+    ".gha-plusplus-scroll-top { appearance: none; background: transparent; border: 0; border-radius: 6px; color: var(--fgColor-muted, #8b949e); cursor: pointer; flex: 1 1 auto; font: 12px/20px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; opacity: 0; padding: 2px 8px; pointer-events: none; text-align: center; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease; }",
+    ".gha-plusplus-scroll-top[data-visible] { opacity: 0.7; pointer-events: auto; }",
+    ".gha-plusplus-scroll-top[data-visible]:hover { background: var(--bgColor-neutral-muted, rgba(177, 186, 196, 0.12)); color: var(--fgColor-default, #e6edf3); opacity: 1; }",
+    ".gha-plusplus-scroll-top:focus:not(:focus-visible) { outline: none; }",
     ".PageLayout .PageLayout-pane--sticky { top: var(--gha-page-header-bottom, 0px) !important; max-height: calc(100dvh - var(--gha-page-header-bottom, 0px)) !important; }",
     ".PageLayout-content { padding-top: 0 !important; }",
     ".js-selected-check-run { background: transparent !important; }",
@@ -85,25 +90,47 @@ function mountHeaderActions(): { container: HTMLElement; dispose: () => void } {
   container.className = "gha-plusplus-log-actions";
   container.style.cssText = "display: flex; gap: 8px; align-items: center;";
 
+  const scrollTopButton = document.createElement("button");
+  scrollTopButton.type = "button";
+  scrollTopButton.className = "gha-plusplus-scroll-top";
+  scrollTopButton.textContent = "↑ Scroll to top";
+  scrollTopButton.title = "Scroll to top of page";
+  scrollTopButton.addEventListener("click", () => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  });
+
+  const updateScrollTopVisibility = (): void => {
+    scrollTopButton.toggleAttribute("data-visible", window.scrollY > 0);
+  };
+
   const attach = (): void => {
     const headerActions = document.querySelector<HTMLElement>(
       ".PageLayout-header .PageHeader-actions",
     );
-    if (!headerActions) return;
-    if (container.parentElement !== headerActions) {
+    if (headerActions && container.parentElement !== headerActions) {
       headerActions.prepend(container);
+    }
+    const contextBar = document.querySelector<HTMLElement>(
+      ".PageLayout-header .PageHeader-contextBar",
+    );
+    if (contextBar && scrollTopButton.parentElement !== contextBar) {
+      contextBar.append(scrollTopButton);
     }
   };
 
   const pageHeader = document.querySelector(".PageLayout-header");
   const observer = new MutationObserver(attach);
   if (pageHeader) observer.observe(pageHeader, { childList: true, subtree: true });
+  window.addEventListener("scroll", updateScrollTopVisibility, { passive: true });
   attach();
+  updateScrollTopVisibility();
 
   return {
     container,
     dispose: () => {
+      window.removeEventListener("scroll", updateScrollTopVisibility);
       observer.disconnect();
+      scrollTopButton.remove();
       container.remove();
     },
   };
