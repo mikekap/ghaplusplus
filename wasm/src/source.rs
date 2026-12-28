@@ -333,7 +333,7 @@ impl LogSource {
             (front_range, front_bytes)
         } else {
             if length == 0 {
-                return Err(JsValue::from_str(
+                return Err(js_error(
                     "Log range response did not provide a total length",
                 ));
             }
@@ -361,7 +361,7 @@ impl LogSource {
             .fetched
             .borrow()
             .as_ref()
-            .ok_or_else(|| JsValue::from_str("Log source has not fetched a range"))?
+            .ok_or_else(|| js_error("Log source has not fetched a range"))?
             .next_previous_range(LOG_RANGE_BYTES);
 
         let Some((range_start, range_end)) = next_range else {
@@ -393,14 +393,14 @@ impl LogSource {
         let status = response.status();
         let body = response.text().await.map_err(request_error)?;
         if !status.is_success() {
-            return Err(JsValue::from_str(&format_response_error(
+            return Err(js_error(&format_response_error(
                 "Backscroll request failed",
                 &format!("HTTP {status}"),
                 &body,
             )));
         }
 
-        let lines = parse_backscroll_body(&body).map_err(|error| JsValue::from_str(&error))?;
+        let lines = parse_backscroll_body(&body).map_err(|error| js_error(&error))?;
         if !lines.is_empty() {
             *self.fetched.borrow_mut() = Some(LogData::from_backscroll(&lines));
         }
@@ -409,7 +409,7 @@ impl LogSource {
 
     pub fn append_live(&self, event: JsValue) -> Result<bool, JsValue> {
         let event = serde_wasm_bindgen::from_value::<LiveLogEvent>(event)
-            .map_err(|error| JsValue::from_str(&format!("Invalid live log event: {error}")))?;
+            .map_err(|error| js_error(&format!("Invalid live log event: {error}")))?;
         let mut fetched_ref = self.fetched.borrow_mut();
         let fetched = fetched_ref
             .as_mut()
@@ -426,7 +426,7 @@ impl LogView {
             let fetched = self.fetched.borrow();
             let start = fetched
                 .as_ref()
-                .ok_or_else(|| JsValue::from_str("Log source has not fetched a range"))?
+                .ok_or_else(|| js_error("Log source has not fetched a range"))?
                 .start;
             self.start.set(Some(start));
         }
@@ -437,7 +437,7 @@ impl LogView {
         let fetched = self.fetched.borrow();
         let start = fetched
             .as_ref()
-            .ok_or_else(|| JsValue::from_str("Log source has not fetched a range"))?
+            .ok_or_else(|| js_error("Log source has not fetched a range"))?
             .start;
         self.start.set(Some(start));
         drop(fetched);
@@ -471,7 +471,7 @@ impl LogView {
         let fetched_ref = self.fetched.borrow();
         let fetched = fetched_ref
             .as_ref()
-            .ok_or_else(|| JsValue::from_str("Log source has not fetched a range"))?;
+            .ok_or_else(|| js_error("Log source has not fetched a range"))?;
         let start = self.start.get().unwrap_or(fetched.start);
         let wrap_columns = self.wrap_columns.get();
         let complete = fetched
@@ -497,7 +497,7 @@ impl LogView {
             complete,
             wrap_columns,
         })
-        .map_err(|error| JsValue::from_str(&format!("Failed to serialize rendered log: {error}")))
+        .map_err(|error| js_error(&format!("Failed to serialize rendered log: {error}")))
     }
 }
 
@@ -518,7 +518,7 @@ async fn fetch_log_range(
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        return Err(JsValue::from_str(&format_response_error(
+        return Err(js_error(&format_response_error(
             "Log request failed",
             &format!("HTTP {status}"),
             &body,
@@ -531,7 +531,7 @@ async fn fetch_log_range(
         .map(|value| {
             value
                 .to_str()
-                .map_err(|error| JsValue::from_str(&format!("Invalid Content-Range header: {error}")))
+                .map_err(|error| js_error(&format!("Invalid Content-Range header: {error}")))
         })
         .transpose()?;
     let content_length_header = response
@@ -544,10 +544,15 @@ async fn fetch_log_range(
         content_length_header,
         response.status() == reqwest::StatusCode::OK,
     )
-    .map_err(|error| JsValue::from_str(&error))?;
+    .map_err(|error| js_error(&error))?;
 
     let bytes = response.bytes().await.map_err(request_error)?.to_vec();
     Ok((range, bytes))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn js_error(message: &str) -> JsValue {
+    js_sys::Error::new(message).into()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -558,7 +563,7 @@ fn request_error(error: reqwest::Error) -> JsValue {
         message.push_str(&format!("\nCaused by: {cause}"));
         source = cause.source();
     }
-    JsValue::from_str(&message)
+    js_error(&message)
 }
 
 #[cfg(test)]

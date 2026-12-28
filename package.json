@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "build": "npm run build:wasm && npm run build:js",
-    "build:wasm": "wasm-pack build wasm --dev --no-opt --target web --out-dir ../dist/wasm --out-name ghaplusplus_wasm",
+    "build:wasm": "wasm-pack build wasm --profiling --target web --out-dir ../dist/wasm --out-name ghaplusplus_wasm",
     "build:js": "node scripts/build.mjs",
     "check": "tsc --noEmit",
     "test": "node --test tests/*.test.cjs",
