@@ -194,19 +194,60 @@ async function fetchPullRequestNumber(
   signal: AbortSignal,
 ): Promise<string | null> {
   try {
-    const response = await fetch(`/${owner}/${repo}/actions/runs/${runId}`, {
+    const response = await fetch(`/${owner}/${repo}/actions/runs/${runId}/summary_partial`, {
       credentials: "same-origin",
+      headers: {
+        Accept: "text/html",
+        "X-Requested-With": "XMLHttpRequest",
+      },
       signal,
     });
     if (!response.ok) return null;
     const html = await response.text();
     if (signal.aborted) return null;
-    const mainStart = html.indexOf("<main");
-    const scope = mainStart >= 0 ? html.slice(mainStart) : html;
     const pattern = new RegExp(
       `href="/${escapeRegExp(owner)}/${escapeRegExp(repo)}/pull/(\\d+)(?:["#/?])`,
+      "i",
     );
-    return scope.match(pattern)?.[1] ?? null;
+    return html.match(pattern)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function extractWorkflowLink(root: ParentNode): SidebarLink | null {
+  const anchor = root.querySelector<HTMLAnchorElement>(
+    '.PageHeader-parentLink a[href*="/actions/workflows/"]',
+  );
+  const href = anchor?.getAttribute("href");
+  if (!anchor || !href) return null;
+  const label =
+    anchor.querySelector(".PageHeader-parentLink-label")?.textContent?.trim()
+    || anchor.textContent?.trim()
+    || "Workflow";
+  return { href, label, iconSvg: WORKFLOW_ICON_SVG };
+}
+
+async function fetchWorkflowLink(
+  owner: string,
+  repo: string,
+  runId: string,
+  signal: AbortSignal,
+): Promise<SidebarLink | null> {
+  try {
+    const response = await fetch(`/${owner}/${repo}/actions/runs/${runId}/header_partial`, {
+      credentials: "same-origin",
+      headers: {
+        Accept: "text/html",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      signal,
+    });
+    if (!response.ok) return null;
+    const html = await response.text();
+    if (signal.aborted) return null;
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    return extractWorkflowLink(doc);
   } catch {
     return null;
   }
@@ -250,19 +291,7 @@ function mountSidebarLinks(): () => void {
   const runId = match?.[3] ?? null;
 
   let prNumber = owner && repo ? findInlinePullRequestNumber(owner, repo) : null;
-
-  const getWorkflowLink = (): SidebarLink | null => {
-    const parentAnchor = document.querySelector<HTMLAnchorElement>(
-      ".PageLayout-header .PageHeader-parentLink a[href]",
-    );
-    if (!parentAnchor) return null;
-    const label =
-      parentAnchor.querySelector(".PageHeader-parentLink-label")?.textContent?.trim()
-      || parentAnchor.textContent?.trim()
-      || "Workflow";
-    return { href: parentAnchor.href, label, iconSvg: WORKFLOW_ICON_SVG };
-  };
-
+  let workflowLink = extractWorkflowLink(document);
   let hasLinks = false;
 
   const updateLinks = (): void => {
@@ -274,8 +303,7 @@ function mountSidebarLinks(): () => void {
         iconSvg: PR_ICON_SVG,
       });
     }
-    const workflow = getWorkflowLink();
-    if (workflow) links.push(workflow);
+    if (workflowLink) links.push(workflowLink);
 
     list.replaceChildren(...links.map(createSidebarLinkItem));
     hasLinks = links.length > 0;
@@ -292,8 +320,8 @@ function mountSidebarLinks(): () => void {
     if (!pane) return;
 
     // Locate the "Run details" group container inside GitHub's sidebar ActionList.
-    const runDetailsAnchor = pane.querySelector<HTMLAnchorElement>(
-      'a[href$="/usage"], a[href$="/workflow"], a[href$="/lockfile"]',
+    const runDetailsAnchor = Array.from(pane.querySelectorAll<HTMLAnchorElement>("a[href]")).find(
+      (anchor) => /\/(?:usage|workflow|lockfile)$/.test(anchor.pathname),
     );
     const runDetailsGroup = runDetailsAnchor?.closest("ul")?.parentElement;
     const outerList = runDetailsGroup?.parentElement;
@@ -314,6 +342,15 @@ function mountSidebarLinks(): () => void {
     void fetchPullRequestNumber(owner, repo, runId, controller.signal).then((found) => {
       if (!found || controller.signal.aborted) return;
       prNumber = found;
+      updateLinks();
+      attach();
+    });
+  }
+
+  if (owner && repo && runId && !workflowLink) {
+    void fetchWorkflowLink(owner, repo, runId, controller.signal).then((found) => {
+      if (!found || controller.signal.aborted) return;
+      workflowLink = found;
       updateLinks();
       attach();
     });
