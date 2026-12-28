@@ -31,10 +31,11 @@ function keepHeadersSticky(host: HTMLElement): () => void {
   style.textContent = [
     ".PageLayout-header { position: sticky !important; top: 0 !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; border-bottom: 1px solid var(--borderColor-muted, #21262d) !important; padding-top: 8px !important; padding-bottom: 8px !important; }",
     ".PageLayout-header .PageHeader-actions { display: flex !important; align-items: center !important; gap: 8px !important; }",
-    ".PageHeader .PageHeader-contextBar .PageHeader-parentLink { flex: 0 0 auto !important; }",
-    ".gha-plusplus-scroll-top { appearance: none; background: transparent; border: 0; border-radius: 6px; color: var(--fgColor-muted, #8b949e); cursor: pointer; flex: 1 1 auto; font: 12px/20px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; opacity: 0; padding: 2px 8px; pointer-events: none; text-align: center; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease; }",
-    ".gha-plusplus-scroll-top[data-visible] { opacity: 0.7; pointer-events: auto; }",
-    ".gha-plusplus-scroll-top[data-visible]:hover { background: var(--bgColor-neutral-muted, rgba(177, 186, 196, 0.12)); color: var(--fgColor-default, #e6edf3); opacity: 1; }",
+    ".PageLayout-header .PageHeader-contextBar { position: relative !important; }",
+    ".PageLayout-header .PageHeader-contextBar[data-gha-scrolled] .PageHeader-parentLink { visibility: hidden !important; pointer-events: none !important; }",
+    ".gha-plusplus-scroll-top { appearance: none; background: transparent; border: 0; border-radius: 6px; color: var(--fgColor-muted, #8b949e); cursor: pointer; font: 12px/20px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; inset: 0; opacity: 0; padding: 0 8px; pointer-events: none; position: absolute; text-align: center; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease; width: 100%; }",
+    ".PageLayout-header .PageHeader-contextBar[data-gha-scrolled] .gha-plusplus-scroll-top { opacity: 0.7; pointer-events: auto; }",
+    ".PageLayout-header .PageHeader-contextBar[data-gha-scrolled] .gha-plusplus-scroll-top:hover { background: var(--bgColor-neutral-muted, rgba(177, 186, 196, 0.12)); color: var(--fgColor-default, #e6edf3); opacity: 1; }",
     ".gha-plusplus-scroll-top:focus:not(:focus-visible) { outline: none; }",
     ".PageLayout .PageLayout-pane--sticky { top: var(--gha-page-header-bottom, 0px) !important; max-height: calc(100dvh - var(--gha-page-header-bottom, 0px)) !important; }",
     ".PageLayout-content { padding-top: 0 !important; }",
@@ -100,7 +101,8 @@ function mountHeaderActions(): { container: HTMLElement; dispose: () => void } {
   });
 
   const updateScrollTopVisibility = (): void => {
-    scrollTopButton.toggleAttribute("data-visible", window.scrollY > 0);
+    const contextBar = scrollTopButton.parentElement;
+    contextBar?.toggleAttribute("data-gha-scrolled", window.scrollY > 0);
   };
 
   const attach = (): void => {
@@ -116,6 +118,7 @@ function mountHeaderActions(): { container: HTMLElement; dispose: () => void } {
     if (contextBar && scrollTopButton.parentElement !== contextBar) {
       contextBar.append(scrollTopButton);
     }
+    updateScrollTopVisibility();
   };
 
   const pageHeader = document.querySelector(".PageLayout-header");
@@ -123,13 +126,13 @@ function mountHeaderActions(): { container: HTMLElement; dispose: () => void } {
   if (pageHeader) observer.observe(pageHeader, { childList: true, subtree: true });
   window.addEventListener("scroll", updateScrollTopVisibility, { passive: true });
   attach();
-  updateScrollTopVisibility();
 
   return {
     container,
     dispose: () => {
       window.removeEventListener("scroll", updateScrollTopVisibility);
       observer.disconnect();
+      scrollTopButton.parentElement?.removeAttribute("data-gha-scrolled");
       scrollTopButton.remove();
       container.remove();
     },
