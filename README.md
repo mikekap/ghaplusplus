@@ -2,16 +2,6 @@
 
 A Chrome extension to make Github actions easier to use in the browser!
 
-## Features
-
-- Non-virtualized rendering of the logs. Virtualization is handled by the browser itself via `content-visibility: auto`.
-- Browser-search works normally.
-- Less smooth scrolling which makes the UI feel snappier.
-- Eager & background log loading so you don't have to wait for 3 spinners (just 2 for now).
-- Relative timestamps for showing timestamps!
-- Full log viewer for huge logs (up to what your browser supports).
-- Links to the PR for all job pages, not just those with ?pr= in the URL.
-
 ## Screenshots
 
 ### Sidebar PR & workflow links, collapsible groups, and command highlighting
@@ -33,6 +23,16 @@ A Chrome extension to make Github actions easier to use in the browser!
 ![ANSI 16-color, 256-color, and 24-bit truecolor support](docs/screenshots/ansi-colors.png)
 
 </details>
+
+## Features
+
+- Non-virtualized rendering of the logs. Virtualization is handled by the browser itself via `content-visibility: auto`.
+- Browser-search works normally.
+- Less smooth scrolling which makes the UI feel snappier.
+- Eager & background log loading so you don't have to wait for 3 spinners (just 2 for now).
+- Relative timestamps for showing timestamps!
+- Full log viewer for huge logs (up to what your browser supports).
+- Links to the PR for all job pages, not just those with ?pr= in the URL.
 
 ## Installing
 
