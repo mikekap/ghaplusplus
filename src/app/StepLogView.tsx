@@ -113,6 +113,7 @@ export interface StepLogViewProps {
   following: boolean;
   onFollow: () => void;
   onStopFollowing: () => void;
+  onOpenFullscreen: () => void;
 }
 
 export function StepLogView({
@@ -122,10 +123,10 @@ export function StepLogView({
   following,
   onFollow,
   onStopFollowing,
+  onOpenFullscreen,
 }: StepLogViewProps) {
   const [state, setState] = useState<StepLogState>({ status: "loading" });
   const [collapsed, setCollapsed] = useState(() => isCollapsedByDefault(step));
-  const [fetchingPrevious, setFetchingPrevious] = useState(false);
   const logContainer = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
   const lastScrollY = useRef(window.scrollY);
@@ -137,7 +138,6 @@ export function StepLogView({
     const container = logContainer.current;
     if (!view || !container) return undefined;
     view.attach(container, (event) => {
-      setFetchingPrevious(false);
       if (event.type === "error") {
         setState({ status: "error", message: event.message });
         return;
@@ -270,14 +270,6 @@ export function StepLogView({
     });
   };
 
-  const fetchPrevious = (): void => {
-    const view = step.logView;
-    if (fetchingPrevious || state.status !== "ready" || state.complete || !view) return;
-    onStopFollowing();
-    setFetchingPrevious(true);
-    view.fetchPrevious();
-  };
-
   let content: ReactNode = null;
   if (!skipped) {
     if (logless) {
@@ -293,6 +285,15 @@ export function StepLogView({
           <div className="gha-log-status gha-error" hidden={state.status !== "error"}>
             {state.status === "error" ? state.message : ""}
           </div>
+          {state.status === "ready" && !state.complete && step.logView && (
+            <button
+              className="gha-log-truncated-banner"
+              type="button"
+              onClick={onOpenFullscreen}
+            >
+              Earlier logs not shown — click to open fullscreen and scroll back
+            </button>
+          )}
           <div ref={logContainer} hidden={state.status !== "ready"} />
         </div>
       );
@@ -336,15 +337,14 @@ export function StepLogView({
 
         {!skipped && (
           <span className="gha-step-navigation">
-            {state.status === "ready" && !state.complete && step.logView && (
+            {step.logView && (
               <button
                 className="gha-step-navigation-link gha-step-navigation-button"
                 type="button"
-                disabled={fetchingPrevious}
-                title="Fetch the previous 2 MiB of this log"
-                onClick={fetchPrevious}
+                title="Open step log in fullscreen dialog"
+                onClick={onOpenFullscreen}
               >
-                {fetchingPrevious ? "Loading…" : "↑ Prev"}
+                ⤢ Fullscreen
               </button>
             )}
             <a className="gha-step-navigation-link" href="#" onClick={handleScrollEnd}>

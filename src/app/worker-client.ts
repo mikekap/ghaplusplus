@@ -211,6 +211,189 @@ export class LogSourceClient {
   }
 }
 
+function applyRenderSplice(
+  element: HTMLElement,
+  render: Extract<LogViewEvent, { type: "render" }>,
+): void {
+  const { splice } = render;
+  if (
+    splice.index > element.childElementCount ||
+    splice.index + splice.deleteCount > element.childElementCount
+  ) {
+    throw new Error(`Log view received an invalid chunk splice at revision ${render.revision}`);
+  }
+  const fragment = document.createDocumentFragment();
+  for (let deleted = 0; deleted < splice.deleteCount; deleted += 1) {
+    element.children.item(splice.index)?.remove();
+  }
+  splice.chunks.forEach((chunk) => {
+    const chunkElement = document.createElement("div");
+    chunkElement.className = "gha-log-chunk";
+    chunkElement.style.containIntrinsicSize = `auto ${chunk.estimatedHeight}px`;
+    chunkElement.innerHTML = chunk.html;
+    fragment.append(chunkElement);
+  });
+  element.insertBefore(fragment, element.children.item(splice.index));
+  element.className = "gha-log";
+}
+
+function measureWrapColumns(container: HTMLElement, host: HTMLElement): number {
+  if (container.clientWidth === 0) return DEFAULT_WRAP_COLUMNS;
+  const probe = document.createElement("span");
+  probe.textContent = "0000000000";
+  probe.style.cssText =
+    "font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; position: absolute; visibility: hidden; white-space: pre;";
+  host.shadowRoot?.append(probe);
+  const characterWidth = probe.getBoundingClientRect().width / 10;
+  probe.remove();
+  if (!Number.isFinite(characterWidth) || characterWidth <= 0) return DEFAULT_WRAP_COLUMNS;
+  const showTimestamps = host.hasAttribute("data-gha-show-timestamps");
+  const reservedColumns = GUTTER_COLUMNS + (showTimestamps ? TIMESTAMP_COLUMNS : 0);
+  return Math.max(
+    MIN_WRAP_COLUMNS,
+    Math.floor(
+      (container.clientWidth - characterWidth * reservedColumns - HORIZONTAL_PADDING_PX) /
+        characterWidth,
+    ),
+  );
+}
+
+function bindGroupToggle(
+  element: HTMLElement,
+  shadowRoot: ShadowRoot | null,
+  toggleGroup: (groupId: number) => void,
+  signal: AbortSignal,
+): void {
+  element.addEventListener(
+    "click",
+    (event: MouseEvent) => {
+      const toggle = (event.target as Element | null)?.closest<HTMLElement>("[data-gha-group]");
+      if (!toggle) return;
+      const selection = (
+        shadowRoot as { getSelection?: () => Selection | null } | null
+      )?.getSelection?.();
+      if (selection && !selection.isCollapsed) return;
+      const groupId = Number(toggle.dataset.ghaGroup);
+      if (Number.isFinite(groupId)) toggleGroup(groupId);
+    },
+    { signal },
+  );
+  element.addEventListener(
+    "keydown",
+    (event: KeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const toggle = (event.target as Element | null)?.closest<HTMLElement>("[data-gha-group]");
+      if (!toggle) return;
+      event.preventDefault();
+      const groupId = Number(toggle.dataset.ghaGroup);
+      if (Number.isFinite(groupId)) toggleGroup(groupId);
+    },
+    { signal },
+  );
+}
+
+/** A standalone worker-backed LogView bound to a fullscreen dialog scroller. */
+export class FullscreenLogView {
+  readonly element = document.createElement("div");
+
+  private readonly controller = new AbortController();
+  private readonly resizeObserver: ResizeObserver;
+  private workerView: WorkerLogViewClient | null = null;
+  private rendered = false;
+  private wrapColumns: number;
+
+  constructor(
+    private readonly source: LogSourceClient,
+    private readonly scroller: HTMLElement,
+    private readonly host: HTMLElement,
+    private readonly onEvent: (event: LogViewEvent) => void,
+  ) {
+    this.wrapColumns = measureWrapColumns(scroller, host);
+    bindGroupToggle(
+      this.element,
+      host.shadowRoot,
+      (groupId) => this.workerView?.toggleGroup(groupId),
+      this.controller.signal,
+    );
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(scroller);
+  }
+
+  async load(): Promise<void> {
+    try {
+      const view = await this.source.createView(this.wrapColumns, this.handleWorkerEvent);
+      if (this.controller.signal.aborted) {
+        view.close();
+        return;
+      }
+      this.workerView = view;
+      await view.load();
+    } catch (error) {
+      if (!this.controller.signal.aborted) {
+        this.onEvent({
+          type: "error",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  fetchPrevious(): void {
+    this.workerView?.fetchPrevious();
+  }
+
+  resize(force = false): void {
+    if (this.controller.signal.aborted) return;
+    const columns = measureWrapColumns(this.scroller, this.host);
+    if (!force && Math.abs(columns - this.wrapColumns) < 2) return;
+    if (columns === this.wrapColumns) return;
+    this.wrapColumns = columns;
+    if (this.rendered) this.workerView?.setWrapColumns(columns);
+  }
+
+  close(): void {
+    this.controller.abort();
+    this.resizeObserver.disconnect();
+    this.workerView?.close();
+    this.workerView = null;
+    this.element.remove();
+  }
+
+  private readonly handleWorkerEvent = (event: LogViewEvent): void => {
+    if (this.controller.signal.aborted) return;
+    if (event.type === "error") {
+      this.onEvent(event);
+      return;
+    }
+    try {
+      const isPrepend =
+        this.rendered
+        && event.splice.index === 0
+        && event.splice.chunks.length > event.splice.deleteCount;
+      const prevScrollHeight = isPrepend ? this.scroller.scrollHeight : 0;
+      const prevScrollTop = isPrepend ? this.scroller.scrollTop : 0;
+
+      applyRenderSplice(this.element, event);
+
+      if (isPrepend) {
+        const delta = this.scroller.scrollHeight - prevScrollHeight;
+        if (delta > 0) this.scroller.scrollTop = prevScrollTop + delta;
+      }
+
+      this.rendered = true;
+      this.onEvent(event);
+      if (event.wrapColumns !== this.wrapColumns) {
+        this.workerView?.setWrapColumns(this.wrapColumns);
+      }
+    } catch (error) {
+      this.onEvent({
+        type: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+}
+
 /** Owns a step's detached log DOM and its prioritized worker load. */
 export class LogViewClient {
   private static readonly hostGroups = new WeakMap<
@@ -225,7 +408,7 @@ export class LogViewClient {
     const group = this.hostGroups.get(host);
     const view = group?.views.values().next().value;
     if (!group || !view) return;
-    const columns = view.measureWrapColumns();
+    const columns = measureWrapColumns(host, host);
     if (!force && Math.abs(columns - group.columns) < 2) return;
     if (columns === group.columns) return;
     group.columns = columns;
@@ -249,14 +432,18 @@ export class LogViewClient {
   ) {
     let group = LogViewClient.hostGroups.get(host);
     if (!group) {
-      group = { columns: this.measureWrapColumns(), views: new Set() };
+      group = { columns: measureWrapColumns(host, host), views: new Set() };
       LogViewClient.hostGroups.set(host, group);
     }
     this.wrapColumns = group.columns;
     group.views.add(this);
     signal.addEventListener("abort", () => group.views.delete(this), { once: true });
-    this.element.addEventListener("click", this.handleGroupClick, { signal });
-    this.element.addEventListener("keydown", this.handleGroupKeydown, { signal });
+    bindGroupToggle(
+      this.element,
+      host.shadowRoot,
+      (groupId) => this.workerView?.toggleGroup(groupId),
+      signal,
+    );
     this.task = initial
       ? prioritizer.scheduleInitial(() => this.load())
       : prioritizer.scheduleBackground(() => this.load());
@@ -276,8 +463,11 @@ export class LogViewClient {
     this.prioritizer.promote(this.task);
   }
 
-  fetchPrevious(): void {
-    this.workerView?.fetchPrevious();
+  createFullscreenView(
+    scroller: HTMLElement,
+    onEvent: (event: LogViewEvent) => void,
+  ): FullscreenLogView {
+    return new FullscreenLogView(this.source, scroller, this.host, onEvent);
   }
 
   private async load(): Promise<void> {
@@ -290,26 +480,6 @@ export class LogViewClient {
     }
   }
 
-  private readonly handleGroupClick = (event: MouseEvent): void => {
-    const toggle = (event.target as Element | null)?.closest<HTMLElement>("[data-gha-group]");
-    if (!toggle) return;
-    const selection = (
-      this.host.shadowRoot as { getSelection?: () => Selection | null } | null
-    )?.getSelection?.();
-    if (selection && !selection.isCollapsed) return;
-    const groupId = Number(toggle.dataset.ghaGroup);
-    if (Number.isFinite(groupId)) this.workerView?.toggleGroup(groupId);
-  };
-
-  private readonly handleGroupKeydown = (event: KeyboardEvent): void => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    const toggle = (event.target as Element | null)?.closest<HTMLElement>("[data-gha-group]");
-    if (!toggle) return;
-    event.preventDefault();
-    const groupId = Number(toggle.dataset.ghaGroup);
-    if (Number.isFinite(groupId)) this.workerView?.toggleGroup(groupId);
-  };
-
   private readonly handleWorkerEvent = (event: LogViewEvent): void => {
     if (this.signal.aborted) return;
     if (event.type === "error") {
@@ -317,7 +487,7 @@ export class LogViewClient {
       return;
     }
     try {
-      this.applyRender(event);
+      applyRenderSplice(this.element, event);
       this.listener?.(event);
       this.rendered = true;
       if (event.wrapColumns !== this.wrapColumns) {
@@ -328,53 +498,9 @@ export class LogViewClient {
     }
   };
 
-  private measureWrapColumns(): number {
-    if (this.host.clientWidth === 0) return DEFAULT_WRAP_COLUMNS;
-    const probe = document.createElement("span");
-    probe.textContent = "0000000000";
-    probe.style.cssText =
-      "font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; position: absolute; visibility: hidden; white-space: pre;";
-    this.host.shadowRoot?.append(probe);
-    const characterWidth = probe.getBoundingClientRect().width / 10;
-    probe.remove();
-    if (!Number.isFinite(characterWidth) || characterWidth <= 0) return DEFAULT_WRAP_COLUMNS;
-    const showTimestamps = this.host.hasAttribute("data-gha-show-timestamps");
-    const reservedColumns = GUTTER_COLUMNS + (showTimestamps ? TIMESTAMP_COLUMNS : 0);
-    return Math.max(
-      MIN_WRAP_COLUMNS,
-      Math.floor(
-        (this.host.clientWidth - characterWidth * reservedColumns - HORIZONTAL_PADDING_PX) /
-          characterWidth,
-      ),
-    );
-  }
-
   private updateWrapColumns(wrapColumns: number): void {
     this.wrapColumns = wrapColumns;
     if (this.rendered) this.workerView?.setWrapColumns(wrapColumns);
-  }
-
-  private applyRender(render: Extract<LogViewEvent, { type: "render" }>): void {
-    const { splice } = render;
-    if (
-      splice.index > this.element.childElementCount ||
-      splice.index + splice.deleteCount > this.element.childElementCount
-    ) {
-      throw new Error(`Log view received an invalid chunk splice at revision ${render.revision}`);
-    }
-    const fragment = document.createDocumentFragment();
-    for (let deleted = 0; deleted < splice.deleteCount; deleted += 1) {
-      this.element.children.item(splice.index)?.remove();
-    }
-    splice.chunks.forEach((chunk) => {
-      const element = document.createElement("div");
-      element.className = "gha-log-chunk";
-      element.style.containIntrinsicSize = `auto ${chunk.estimatedHeight}px`;
-      element.innerHTML = chunk.html;
-      fragment.append(element);
-    });
-    this.element.insertBefore(fragment, this.element.children.item(splice.index));
-    this.element.className = "gha-log";
   }
 
   private reportError(error: unknown): void {

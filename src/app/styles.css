@@ -47,3 +47,20 @@
 .gha-log-line--info .gha-log-content,
 .gha-log-line--verbose .gha-log-content { color: var(--fgColor-muted, #8b949e); font-weight: 600; }
 .gha-log-status { padding: 10px; }
+.gha-log-truncated-banner { appearance: none; background: var(--bgColor-muted, #161b22); border: 0; border-bottom: 1px solid var(--borderColor-muted, #21262d); color: var(--fgColor-accent, #58a6ff); cursor: pointer; display: block; font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 6px 12px; text-align: center; width: 100%; }
+.gha-log-truncated-banner:hover { background: var(--bgColor-neutral-muted, rgba(177, 186, 196, 0.12)); text-decoration: underline; }
+.gha-dialog { background: transparent; border: 0; color: var(--fgColor-default, #e6edf3); height: calc(100dvh - 32px); margin: auto; max-height: none; max-width: none; overflow: visible; padding: 0; width: calc(100vw - 32px); }
+.gha-dialog::backdrop { background: rgba(1, 4, 9, 0.72); }
+.gha-dialog-shell { background: var(--bgColor-default, #0d1117); border: 1px solid var(--borderColor-default, #30363d); border-radius: 8px; box-shadow: 0 16px 48px rgba(1, 4, 9, 0.7); display: flex; flex-direction: column; height: 100%; overflow: hidden; width: 100%; }
+.gha-dialog-header { align-items: center; background: var(--bgColor-muted, #161b22); border-bottom: 1px solid var(--borderColor-muted, #21262d); display: flex; flex: none; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; gap: 12px; justify-content: space-between; padding: 8px 12px; }
+.gha-dialog-title { align-items: center; display: flex; font-weight: 600; min-width: 0; }
+.gha-dialog-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gha-dialog-actions { align-items: center; display: flex; flex: none; gap: 8px; }
+.gha-dialog-button { appearance: none; background: var(--button-default-bgColor-rest, #21262d); border: 1px solid var(--button-default-borderColor-rest, rgba(240, 246, 252, 0.1)); border-radius: 6px; color: var(--button-default-fgColor-rest, #c9d1d9); cursor: pointer; font: 12px/20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-weight: 500; padding: 4px 10px; }
+.gha-dialog-button:hover { background: var(--button-default-bgColor-hover, #30363d); border-color: var(--button-default-borderColor-hover, #8b949e); }
+.gha-dialog-button--primary { background: var(--button-primary-bgColor-rest, #238636); border-color: var(--button-primary-borderColor-rest, rgba(240, 246, 252, 0.1)); color: var(--button-primary-fgColor-rest, #ffffff); }
+.gha-dialog-button--primary:hover { background: var(--button-primary-bgColor-hover, #2ea043); }
+.gha-dialog-body { flex: 1; min-height: 0; outline: none; overflow-y: auto; overscroll-behavior: contain; }
+.gha-dialog-top-status { border-bottom: 1px solid var(--borderColor-muted, #21262d); font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow-anchor: none; padding: 6px 12px; text-align: center; }
+.gha-dialog-load-earlier { appearance: none; background: none; border: 0; color: var(--fgColor-accent, #58a6ff); cursor: pointer; font: inherit; padding: 0; }
+.gha-dialog-load-earlier:hover { text-decoration: underline; }
