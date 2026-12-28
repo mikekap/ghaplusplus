@@ -32,4 +32,8 @@
 :host([data-gha-show-timestamps]) .gha-log-timestamp { display: block; }
 .gha-log-content { min-width: 0; padding: 0 10px; tab-size: 4; white-space: pre; }
 .gha-log-line--wrap .gha-log-content { overflow-wrap: anywhere; white-space: pre-wrap; }
+.gha-log-group { cursor: pointer; font-weight: 600; }
+.gha-log-group:hover { background: var(--bgColor-muted, #161b22); }
+.gha-log-group-chevron { color: var(--fgColor-muted, #8b949e); display: inline-block; user-select: none; width: 1.25em; }
+.gha-log-line--grouped .gha-log-content { border-left: 2px solid var(--borderColor-muted, #21262d); margin-left: 10px; padding-left: 10px; }
 .gha-log-status { padding: 10px; }

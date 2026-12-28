@@ -108,7 +108,7 @@ impl LogData {
     pub fn from_backscroll(lines: &[BackscrollLine]) -> Self {
         let line_ids = lines.iter().map(|line| line.id.clone()).collect();
         Self {
-            elements: backscroll_elements(lines),
+            elements: backscroll_elements(lines, 0),
             leading_partial: Vec::new(),
             start: 0,
             line_number_start: lines.first().and_then(backscroll_line_number),
@@ -193,7 +193,8 @@ impl LogData {
         if self.line_number_start.is_none() {
             self.line_number_start = lines.first().and_then(backscroll_line_number);
         }
-        self.elements.extend(backscroll_elements(&lines));
+        let base_offset = self.elements.len() as u64;
+        self.elements.extend(backscroll_elements(&lines, base_offset));
         true
     }
 }
@@ -242,6 +243,7 @@ pub struct LogView {
     fetched: Rc<RefCell<Option<LogData>>>,
     start: Cell<Option<u64>>,
     wrap_columns: Cell<u32>,
+    expanded_groups: RefCell<HashSet<u64>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -263,6 +265,7 @@ impl LogSource {
             fetched: Rc::clone(&self.fetched),
             start: Cell::new(None),
             wrap_columns: Cell::new(wrap_columns.max(MIN_WRAP_COLUMNS as u32)),
+            expanded_groups: RefCell::new(HashSet::new()),
         }
     }
 
@@ -403,6 +406,17 @@ impl LogView {
         self.render()
     }
 
+    pub fn toggle_group(&self, group_id: f64) -> Result<JsValue, JsValue> {
+        if group_id.is_finite() && group_id >= 0.0 {
+            let id = group_id as u64;
+            let mut expanded = self.expanded_groups.borrow_mut();
+            if !expanded.remove(&id) {
+                expanded.insert(id);
+            }
+        }
+        self.render()
+    }
+
     pub fn render_current(&self) -> Result<JsValue, JsValue> {
         self.render()
     }
@@ -421,12 +435,14 @@ impl LogView {
             .line_number_start
             .map_or(start == 0, |line_number| line_number == 1);
         let line_number_start = fetched.line_number_start.or_else(|| complete.then_some(1));
+        let expanded_groups = self.expanded_groups.borrow();
         serde_wasm_bindgen::to_value(&RenderedLog {
             chunks: render_chunks_from(
                 &fetched.elements,
                 start,
                 wrap_columns as usize,
                 line_number_start,
+                &expanded_groups,
             ),
             complete,
             wrap_columns,
@@ -626,13 +642,13 @@ mod tests {
         let (prev_range, prev_bytes) = slice_range(full, prev_start as usize, prev_end as usize);
         data.prepend_range(prev_range, prev_bytes);
 
-        let unexpanded = render_chunks_from(&data.elements, view_start, 80, None);
+        let unexpanded = render_chunks_from(&data.elements, view_start, 80, None, &HashSet::new());
         assert_eq!(unexpanded.len(), 1);
         assert!(!unexpanded[0].html.contains("first line"));
         assert!(!unexpanded[0].html.contains("second boundary line"));
         assert!(unexpanded[0].html.contains("third line"));
 
-        let expanded = render_chunks_from(&data.elements, data.start, 80, Some(1));
+        let expanded = render_chunks_from(&data.elements, data.start, 80, Some(1), &HashSet::new());
         assert!(expanded[0].html.contains("first line"));
         assert!(expanded[0].html.contains("second boundary line"));
         assert!(expanded[0].html.contains("third line"));
@@ -647,10 +663,16 @@ mod tests {
             line: "first".into(),
         }]));
         assert_eq!(data.line_number_start, Some(41));
+        assert_eq!(data.elements[0].byte_offset, 0);
         assert!(!data.append_live(vec![LiveLogLine {
             line_id: "1786507993989-41".into(),
             line: "duplicate".into(),
         }]));
+        assert!(data.append_live(vec![LiveLogLine {
+            line_id: "1786507993989-42".into(),
+            line: "second".into(),
+        }]));
+        assert_eq!(data.elements[1].byte_offset, 1);
 
         let backscroll = LogData::from_backscroll(&[BackscrollLine {
             id: "1786507993989-10".into(),
