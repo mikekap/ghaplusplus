@@ -1,5 +1,10 @@
 import type { MouseEvent, ReactNode } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  computeFollowScrollY,
+  isUpwardScrollKey,
+  shouldReengageFollow,
+} from "./follow";
 import type { LogViewClient } from "./worker-client";
 
 const QUEUED_STEP_STATUSES = ["queued", "requested", "pending", "waiting"];
@@ -106,7 +111,9 @@ type StepLogState =
 export interface StepLogViewProps {
   step: JobStep;
   index: number;
+  isActiveLiveStep: boolean;
   following: boolean;
+  followJumpSeq: number;
   onFollow: () => void;
   onStopFollowing: () => void;
 }
@@ -114,7 +121,9 @@ export interface StepLogViewProps {
 export function StepLogView({
   step,
   index,
+  isActiveLiveStep,
   following,
+  followJumpSeq,
   onFollow,
   onStopFollowing,
 }: StepLogViewProps) {
@@ -123,6 +132,8 @@ export function StepLogView({
   const [fetchingPrevious, setFetchingPrevious] = useState(false);
   const logContainer = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
+  const lastHandledJumpSeq = useRef(0);
+  const lastScrollY = useRef(window.scrollY);
   const live = isLiveStep(step);
 
   useLayoutEffect(() => {
@@ -147,29 +158,106 @@ export function StepLogView({
     if (!collapsed) step.logView?.prioritize();
   }, [collapsed, step.logView]);
 
+  // Auto-expand the active live step whenever following is active (including step handoffs).
+  useEffect(() => {
+    if (following && isActiveLiveStep && collapsed) {
+      setCollapsed(false);
+    }
+  }, [collapsed, following, isActiveLiveStep]);
+
+  // Track active live step: pin bottom edge while following, cancel immediately on
+  // any upward scroll, and re-engage automatically when scrolling back to the bottom edge.
   useLayoutEffect(() => {
     const target = section.current;
-    if (!following || !live || collapsed || !target) return undefined;
+    if (!isActiveLiveStep || !live || collapsed || !target) return undefined;
+
     let frame = 0;
-    const follow = (): void => {
-      if (frame) return;
+    let jumpPending = followJumpSeq !== lastHandledJumpSeq.current;
+    lastHandledJumpSeq.current = followJumpSeq;
+    lastScrollY.current = window.scrollY;
+
+    const scrollToFollowTarget = (allowUpwardJump: boolean): void => {
+      const targetY = computeFollowScrollY(
+        target.getBoundingClientRect().bottom,
+        window.scrollY,
+        window.innerHeight,
+      );
+      if (allowUpwardJump || targetY > window.scrollY) {
+        window.scrollTo({ top: targetY, behavior: "instant" });
+        lastScrollY.current = window.scrollY;
+      }
+    };
+
+    const scheduleFollow = (): void => {
+      if (!following || frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        target.scrollIntoView({ block: "end", inline: "nearest", behavior: "instant" });
+        const shouldJump = jumpPending;
+        jumpPending = false;
+        scrollToFollowTarget(shouldJump);
       });
     };
-    const observer = new ResizeObserver(follow);
-    observer.observe(target);
-    // Other steps loading can also move this step's bottom.
-    if (target.parentElement) observer.observe(target.parentElement);
-    window.addEventListener("resize", follow);
-    follow();
+
+    const cancelFollow = (): void => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      onStopFollowing();
+    };
+
+    const handleWheel = (event: WheelEvent): void => {
+      if (following && event.deltaY < 0) cancelFollow();
+    };
+
+    const handleKeydown = (event: KeyboardEvent): void => {
+      if (following && isUpwardScrollKey(event)) cancelFollow();
+    };
+
+    const handleScroll = (): void => {
+      const currentY = window.scrollY;
+      const deltaY = currentY - lastScrollY.current;
+      lastScrollY.current = currentY;
+      if (deltaY === 0) return;
+
+      if (following) {
+        if (deltaY < 0) cancelFollow();
+        return;
+      }
+
+      if (
+        shouldReengageFollow(
+          target.getBoundingClientRect().bottom,
+          currentY,
+          window.innerHeight,
+          deltaY,
+        )
+      ) {
+        onFollow();
+      }
+    };
+
+    const observer = new ResizeObserver(scheduleFollow);
+    if (following) {
+      observer.observe(target);
+      if (target.parentElement) observer.observe(target.parentElement);
+      scheduleFollow();
+    }
+
+    window.addEventListener("wheel", handleWheel, { passive: true });
+    window.addEventListener("keydown", handleKeydown);
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("resize", scheduleFollow);
+
     return () => {
       observer.disconnect();
-      window.removeEventListener("resize", follow);
-      cancelAnimationFrame(frame);
+      window.removeEventListener("wheel", handleWheel);
+      window.removeEventListener("keydown", handleKeydown);
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("resize", scheduleFollow);
+      if (frame) cancelAnimationFrame(frame);
     };
-  }, [following, live, collapsed]);
+  }, [collapsed, followJumpSeq, following, isActiveLiveStep, live, onFollow, onStopFollowing]);
 
   const title = step.name || `Step ${step.number ?? index + 1}`;
   const duration = stepDuration(step);
@@ -226,7 +314,6 @@ export function StepLogView({
     <section
       ref={section}
       className={`gha-step gha-step--${presentation.kind}${logless ? " gha-step--no-log" : ""}`}
-      style={following && live && !collapsed ? { scrollMarginBottom: "10vh" } : undefined}
     >
       <div className="gha-step-title">
         {skipped ? (
@@ -243,7 +330,7 @@ export function StepLogView({
             type="button"
             aria-expanded={!collapsed}
             onClick={() => {
-              if (!collapsed) onStopFollowing();
+              if (!collapsed && following) onStopFollowing();
               setCollapsed((value) => !value);
             }}
           >
@@ -277,27 +364,6 @@ export function StepLogView({
             <a className="gha-step-navigation-link" href="#" onClick={handleScrollClick("end")}>
               ↓ End
             </a>
-            {live && step.logView && (
-              <button
-                className="gha-step-navigation-link gha-step-navigation-button"
-                type="button"
-                aria-pressed={following}
-                title={
-                  following
-                    ? "Stop following this step"
-                    : "Keep this step's latest output in view"
-                }
-                onClick={() => {
-                  if (following) onStopFollowing();
-                  else {
-                    setCollapsed(false);
-                    onFollow();
-                  }
-                }}
-              >
-                {following ? "Following" : "Follow"}
-              </button>
-            )}
           </span>
         )}
       </div>
