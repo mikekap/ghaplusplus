@@ -2,6 +2,7 @@ use crate::parser::{
     backscroll_elements, backscroll_line_number, deduplicate_live_lines, BackscrollLine,
     LiveLogLine, LogLine, LogParser,
 };
+use serde::Deserialize;
 use std::collections::HashSet;
 
 #[cfg(target_arch = "wasm32")]
@@ -11,7 +12,7 @@ use crate::parser::{render_chunks_from, RenderedChunk, MIN_WRAP_COLUMNS};
 #[cfg(target_arch = "wasm32")]
 use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 #[cfg(target_arch = "wasm32")]
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 #[cfg(target_arch = "wasm32")]
 use std::cell::{Cell, RefCell};
 #[cfg(target_arch = "wasm32")]
@@ -228,6 +229,24 @@ fn split_leading_partial(bytes: &[u8]) -> Option<(&[u8], &[u8], u64)> {
     Some((&bytes[..consumed], &bytes[consumed..], consumed as u64))
 }
 
+#[derive(Deserialize)]
+struct BackscrollResponse {
+    #[serde(default)]
+    lines: Option<Vec<BackscrollLine>>,
+}
+
+/// Parses a GitHub Actions backscroll response body. GitHub returns HTTP 200
+/// with an empty body or `{}` when a live step has not emitted backscroll yet.
+pub fn parse_backscroll_body(body: &str) -> Result<Vec<BackscrollLine>, String> {
+    if body.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let response = serde_json::from_str::<BackscrollResponse>(body).map_err(|error| {
+        format_response_error("Backscroll response decode failed", &error.to_string(), body)
+    })?;
+    Ok(response.lines.unwrap_or_default())
+}
+
 #[cfg(target_arch = "wasm32")]
 #[derive(Serialize)]
 struct RenderedLog {
@@ -235,12 +254,6 @@ struct RenderedLog {
     complete: bool,
     #[serde(rename = "wrapColumns")]
     wrap_columns: u32,
-}
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Deserialize)]
-struct BackscrollResponse {
-    lines: Vec<BackscrollLine>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -387,14 +400,10 @@ impl LogSource {
             )));
         }
 
-        let response = serde_json::from_str::<BackscrollResponse>(&body).map_err(|error| {
-            JsValue::from_str(&format_response_error(
-                "Backscroll response decode failed",
-                &error.to_string(),
-                &body,
-            ))
-        })?;
-        *self.fetched.borrow_mut() = Some(LogData::from_backscroll(&response.lines));
+        let lines = parse_backscroll_body(&body).map_err(|error| JsValue::from_str(&error))?;
+        if !lines.is_empty() {
+            *self.fetched.borrow_mut() = Some(LogData::from_backscroll(&lines));
+        }
         Ok(())
     }
 
@@ -746,5 +755,18 @@ mod tests {
         let formatted = format_response_error("Backscroll failed", "bad json", &huge);
         assert!(formatted.ends_with('…'));
         assert!(formatted.len() < huge.len());
+    }
+
+    #[test]
+    fn parses_empty_and_populated_backscroll_bodies() {
+        assert!(parse_backscroll_body("").unwrap().is_empty());
+        assert!(parse_backscroll_body("   ").unwrap().is_empty());
+        assert!(parse_backscroll_body("{}").unwrap().is_empty());
+        assert!(parse_backscroll_body("{\"lines\":null}").unwrap().is_empty());
+        let lines = parse_backscroll_body(r#"{"lines":[{"id":"1-1","line":"hi"}]}"#).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].id, "1-1");
+        assert_eq!(lines[0].line, "hi");
+        assert!(parse_backscroll_body("not json").is_err());
     }
 }
