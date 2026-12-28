@@ -17,5 +17,6 @@ export class LogView {
   expand_to_source_start(): RenderedLog;
   render_current(): RenderedLog;
   set_wrap_columns(wrapColumns: number): RenderedLog;
+  toggle_group(groupId: number): RenderedLog;
   free(): void;
 }

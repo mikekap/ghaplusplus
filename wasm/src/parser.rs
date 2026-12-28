@@ -7,8 +7,16 @@ pub const LOG_CHUNK_ROWS: usize = 200;
 pub const MIN_WRAP_COLUMNS: usize = 40;
 pub const LINE_HEIGHT_PX: usize = 18;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLineKind {
+    Normal,
+    GroupStart,
+    GroupEnd,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogLine {
+    pub kind: LogLineKind,
     pub timestamp: Option<DateTime<Utc>>,
     pub html: String,
     pub visible_columns: usize,
@@ -73,11 +81,26 @@ impl LogParser {
         raw_text: &str,
         byte_offset: u64,
     ) -> LogLine {
-        let html = ansi_to_html::convert(raw_text)
-            .unwrap_or_else(|_| html_escape::encode_text(raw_text).to_string());
+        let (kind, content) = if let Some(title) = raw_text.strip_prefix("##[group]") {
+            (LogLineKind::GroupStart, title)
+        } else if raw_text.starts_with("##[endgroup]") {
+            return LogLine {
+                kind: LogLineKind::GroupEnd,
+                timestamp,
+                html: String::new(),
+                visible_columns: 0,
+                byte_offset,
+            };
+        } else {
+            (LogLineKind::Normal, raw_text)
+        };
+
+        let html = ansi_to_html::convert(content)
+            .unwrap_or_else(|_| html_escape::encode_text(content).to_string());
         let visible_columns = html_visible_columns(&html);
 
         LogLine {
+            kind,
             timestamp,
             html,
             visible_columns,
@@ -134,19 +157,20 @@ impl LogParser {
     }
 }
 
-pub fn backscroll_elements(lines: &[BackscrollLine]) -> Vec<LogLine> {
+pub fn backscroll_elements(lines: &[BackscrollLine], base_offset: u64) -> Vec<LogLine> {
     lines
         .iter()
         .enumerate()
         .map(|(index, line)| {
+            let offset = base_offset + index as u64;
             let timestamp = line
                 .id
                 .split_once('-')
                 .and_then(|(timestamp, _)| timestamp.parse::<i64>().ok())
                 .and_then(DateTime::<Utc>::from_timestamp_millis);
             match timestamp {
-                Some(ts) => LogParser::parse_line_with_timestamp(Some(ts), &line.line, index as u64),
-                None => LogParser::parse_line(&line.line, index as u64),
+                Some(ts) => LogParser::parse_line_with_timestamp(Some(ts), &line.line, offset),
+                None => LogParser::parse_line(&line.line, offset),
             }
         })
         .collect()
@@ -182,6 +206,7 @@ pub fn render_chunks_from(
     start_offset: u64,
     wrap_columns: usize,
     line_number_start: Option<u64>,
+    expanded_groups: &HashSet<u64>,
 ) -> Vec<RenderedChunk> {
     let mut chunks = Vec::new();
     let mut html = String::new();
@@ -189,31 +214,72 @@ pub fn render_chunks_from(
     let mut estimated_height = 0;
     let wrap_columns = wrap_columns.max(MIN_WRAP_COLUMNS);
     let mut line_number = line_number_start;
+    let mut active_group: Option<u64> = None;
 
     for line in lines {
         if line.byte_offset < start_offset {
             continue;
         }
-        let estimated_visual_rows = line.visible_columns.div_ceil(wrap_columns).max(1);
-        let wraps = estimated_visual_rows > 1;
-        let timestamp = line
-            .timestamp
-            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
-            .unwrap_or_default();
         let gutter = line_number
             .map(|num| num.to_string())
             .unwrap_or_else(|| format!("B{}", line.byte_offset));
         if let Some(num) = line_number.as_mut() {
             *num += 1;
         }
-        let wrap_class = if wraps { " gha-log-line--wrap" } else { "" };
-        let _ = write!(
-            html,
-            "<div class=\"gha-log-line{wrap_class}\" data-offset=\"{gutter}\"><span class=\"gha-log-timestamp\">{timestamp}</span><span class=\"gha-log-content\">{}</span></div>",
-            line.html
-        );
-        rows += 1;
-        estimated_height += estimated_visual_rows * LINE_HEIGHT_PX;
+
+        match line.kind {
+            LogLineKind::GroupEnd => {
+                active_group = None;
+                continue;
+            }
+            LogLineKind::GroupStart => {
+                let group_id = line.byte_offset;
+                active_group = Some(group_id);
+                let expanded = expanded_groups.contains(&group_id);
+                let estimated_visual_rows = (line.visible_columns + 2).div_ceil(wrap_columns).max(1);
+                let wraps = estimated_visual_rows > 1;
+                let timestamp = line
+                    .timestamp
+                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+                    .unwrap_or_default();
+                let wrap_class = if wraps { " gha-log-line--wrap" } else { "" };
+                let expanded_class = if expanded { " gha-log-group--open" } else { "" };
+                let chevron = if expanded { "▾" } else { "▸" };
+                let _ = write!(
+                    html,
+                    "<div class=\"gha-log-line gha-log-group{expanded_class}{wrap_class}\" data-offset=\"{gutter}\" data-gha-group=\"{group_id}\" role=\"button\" tabindex=\"0\" aria-expanded=\"{expanded}\"><span class=\"gha-log-timestamp\">{timestamp}</span><span class=\"gha-log-content\"><span class=\"gha-log-group-chevron\" aria-hidden=\"true\">{chevron}</span>{}</span></div>",
+                    line.html
+                );
+                rows += 1;
+                estimated_height += estimated_visual_rows * LINE_HEIGHT_PX;
+            }
+            LogLineKind::Normal => {
+                if let Some(group_id) = active_group {
+                    if !expanded_groups.contains(&group_id) {
+                        continue;
+                    }
+                }
+                let estimated_visual_rows = line.visible_columns.div_ceil(wrap_columns).max(1);
+                let wraps = estimated_visual_rows > 1;
+                let timestamp = line
+                    .timestamp
+                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+                    .unwrap_or_default();
+                let wrap_class = if wraps { " gha-log-line--wrap" } else { "" };
+                let grouped_class = if active_group.is_some() {
+                    " gha-log-line--grouped"
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    html,
+                    "<div class=\"gha-log-line{grouped_class}{wrap_class}\" data-offset=\"{gutter}\"><span class=\"gha-log-timestamp\">{timestamp}</span><span class=\"gha-log-content\">{}</span></div>",
+                    line.html
+                );
+                rows += 1;
+                estimated_height += estimated_visual_rows * LINE_HEIGHT_PX;
+            }
+        }
 
         if rows == LOG_CHUNK_ROWS {
             chunks.push(RenderedChunk {
@@ -273,7 +339,7 @@ mod tests {
     use super::*;
 
     fn render_chunks(lines: &[LogLine], wrap_columns: usize) -> Vec<RenderedChunk> {
-        render_chunks_from(lines, 0, wrap_columns, Some(1))
+        render_chunks_from(lines, 0, wrap_columns, Some(1), &HashSet::new())
     }
 
     #[test]
@@ -326,7 +392,7 @@ mod tests {
                 line: "plain output".into(),
             },
         ];
-        let lines = backscroll_elements(&response);
+        let lines = backscroll_elements(&response, 0);
 
         assert_eq!(lines.len(), 2);
         assert_eq!(
@@ -337,7 +403,7 @@ mod tests {
         assert_eq!(lines[1].timestamp, None);
         assert_eq!(lines[1].html, "plain output");
         assert_eq!(backscroll_line_number(&response[0]), Some(417));
-        let chunks = render_chunks_from(&lines, 0, 80, Some(417));
+        let chunks = render_chunks_from(&lines, 0, 80, Some(417), &HashSet::new());
         assert!(chunks[0].html.contains("data-offset=\"417\""));
         assert!(chunks[0].html.contains("data-offset=\"418\""));
     }
@@ -382,6 +448,7 @@ mod tests {
     #[test]
     fn marks_long_lines_for_browser_wrapping() {
         let line = LogLine {
+            kind: LogLineKind::Normal,
             timestamp: Some(DateTime::from_timestamp_millis(1).unwrap()),
             html: "a".repeat(41),
             visible_columns: 41,
@@ -400,6 +467,7 @@ mod tests {
         let timestamp = DateTime::from_timestamp_millis(1).unwrap();
         let lines = (0..LOG_CHUNK_ROWS as u64 + 1)
             .map(|offset| LogLine {
+                kind: LogLineKind::Normal,
                 timestamp: Some(timestamp),
                 html: "line".into(),
                 visible_columns: 4,
@@ -407,7 +475,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let chunks = render_chunks_from(&lines, 0, 80, Some(417));
+        let chunks = render_chunks_from(&lines, 0, 80, Some(417), &HashSet::new());
         assert_eq!(chunks.len(), 2);
         assert!(chunks[0].html.contains("data-offset=\"616\""));
         assert!(chunks[1].html.contains("data-offset=\"617\""));
@@ -418,12 +486,14 @@ mod tests {
         let timestamp = DateTime::from_timestamp_millis(1).unwrap();
         let lines = vec![
             LogLine {
+                kind: LogLineKind::Normal,
                 timestamp: Some(timestamp),
                 html: "old".into(),
                 visible_columns: 3,
                 byte_offset: 10,
             },
             LogLine {
+                kind: LogLineKind::Normal,
                 timestamp: Some(timestamp),
                 html: "current".into(),
                 visible_columns: 7,
@@ -431,10 +501,61 @@ mod tests {
             },
         ];
 
-        let chunks = render_chunks_from(&lines, 20, 80, None);
+        let chunks = render_chunks_from(&lines, 20, 80, None, &HashSet::new());
         assert_eq!(chunks.len(), 1);
         assert!(!chunks[0].html.contains("old"));
         assert!(chunks[0].html.contains("current"));
         assert!(chunks[0].html.contains("data-offset=\"B20\""));
+    }
+
+    #[test]
+    fn collapses_and_expands_groups_while_preserving_line_numbers() {
+        let raw = concat!(
+            "2026-05-17T06:16:09.000Z ##[group]Run build\n",
+            "2026-05-17T06:16:09.100Z inside line 1\n",
+            "2026-05-17T06:16:09.200Z inside line 2\n",
+            "2026-05-17T06:16:09.300Z ##[endgroup]\n",
+            "2026-05-17T06:16:09.400Z after group\n",
+        );
+        let mut parser = LogParser::new(0);
+        let lines = parser.push_bytes(raw.as_bytes());
+        assert_eq!(lines[0].kind, LogLineKind::GroupStart);
+        assert_eq!(lines[0].html, "Run build");
+        assert_eq!(lines[3].kind, LogLineKind::GroupEnd);
+        let group_id = lines[0].byte_offset;
+
+        // Collapsed by default: hides inner lines and endgroup, preserves line 5 on "after group".
+        let collapsed = render_chunks_from(&lines, 0, 80, Some(1), &HashSet::new());
+        assert_eq!(collapsed.len(), 1);
+        assert_eq!(collapsed[0].rows, 2);
+        assert!(collapsed[0].html.contains("data-gha-group=\"0\""));
+        assert!(collapsed[0].html.contains("aria-expanded=\"false\""));
+        assert!(collapsed[0].html.contains("Run build"));
+        assert!(!collapsed[0].html.contains("inside line 1"));
+        assert!(!collapsed[0].html.contains("##[endgroup]"));
+        assert!(collapsed[0].html.contains("data-offset=\"5\""));
+        assert!(collapsed[0].html.contains("after group"));
+
+        // Expanded: shows inner lines with grouped class, still hides endgroup.
+        let expanded = render_chunks_from(&lines, 0, 80, Some(1), &HashSet::from([group_id]));
+        assert_eq!(expanded.len(), 1);
+        assert_eq!(expanded[0].rows, 4);
+        assert!(expanded[0].html.contains("aria-expanded=\"true\""));
+        assert!(expanded[0].html.contains("gha-log-line--grouped"));
+        assert!(expanded[0].html.contains("inside line 1"));
+        assert!(expanded[0].html.contains("inside line 2"));
+        assert!(!expanded[0].html.contains("##[endgroup]"));
+        assert!(expanded[0].html.contains("data-offset=\"5\""));
+    }
+
+    #[test]
+    fn renders_orphan_endgroup_tail_lines_visibly() {
+        let mut parser = LogParser::new(100);
+        let lines = parser.push_bytes(b"mid group line\n##[endgroup]\nafter\n");
+        let chunks = render_chunks_from(&lines, 100, 80, None, &HashSet::new());
+        assert_eq!(chunks[0].rows, 2);
+        assert!(chunks[0].html.contains("mid group line"));
+        assert!(chunks[0].html.contains("after"));
+        assert!(!chunks[0].html.contains("##[endgroup]"));
     }
 }

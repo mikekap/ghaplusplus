@@ -43,6 +43,10 @@ export class WorkerLogViewClient {
     this.post({ type: "set-wrap-columns", wrapColumns });
   }
 
+  toggleGroup(groupId: number): void {
+    this.post({ type: "toggle-group", groupId });
+  }
+
   private reportError(error: unknown): void {
     this.failed = true;
     const event = {
@@ -251,6 +255,8 @@ export class LogViewClient {
     this.wrapColumns = group.columns;
     group.views.add(this);
     signal.addEventListener("abort", () => group.views.delete(this), { once: true });
+    this.element.addEventListener("click", this.handleGroupClick, { signal });
+    this.element.addEventListener("keydown", this.handleGroupKeydown, { signal });
     this.task = initial
       ? prioritizer.scheduleInitial(() => this.load())
       : prioritizer.scheduleBackground(() => this.load());
@@ -283,6 +289,26 @@ export class LogViewClient {
       throw error;
     }
   }
+
+  private readonly handleGroupClick = (event: MouseEvent): void => {
+    const toggle = (event.target as Element | null)?.closest<HTMLElement>("[data-gha-group]");
+    if (!toggle) return;
+    const selection = (
+      this.host.shadowRoot as { getSelection?: () => Selection | null } | null
+    )?.getSelection?.();
+    if (selection && !selection.isCollapsed) return;
+    const groupId = Number(toggle.dataset.ghaGroup);
+    if (Number.isFinite(groupId)) this.workerView?.toggleGroup(groupId);
+  };
+
+  private readonly handleGroupKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const toggle = (event.target as Element | null)?.closest<HTMLElement>("[data-gha-group]");
+    if (!toggle) return;
+    event.preventDefault();
+    const groupId = Number(toggle.dataset.ghaGroup);
+    if (Number.isFinite(groupId)) this.workerView?.toggleGroup(groupId);
+  };
 
   private readonly handleWorkerEvent = (event: LogViewEvent): void => {
     if (this.signal.aborted) return;

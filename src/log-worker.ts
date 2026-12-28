@@ -159,6 +159,12 @@ function createView(source: LogSource, port: MessagePort, wrapColumns: number): 
       } catch (error) {
         postError(error);
       }
+    } else if (command.type === "toggle-group") {
+      try {
+        render(view.toggle_group(command.groupId));
+      } catch (error) {
+        postError(error);
+      }
     }
   };
   port.addEventListener("close", close);

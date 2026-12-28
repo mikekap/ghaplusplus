@@ -59,7 +59,8 @@ type LogWorkerMessage = InitializeLogSourceMessage | CreateLogViewMessage | Appe
 type LogViewCommand =
   | { type: "load" }
   | { type: "fetch-previous" }
-  | { type: "set-wrap-columns"; wrapColumns: number };
+  | { type: "set-wrap-columns"; wrapColumns: number }
+  | { type: "toggle-group"; groupId: number };
 
 /** Incremental update sent from a worker LogView to its client. */
 type LogViewEvent =
