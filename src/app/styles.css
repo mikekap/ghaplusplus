@@ -1,10 +1,7 @@
 :host { display: block; }
 .gha-root { color: var(--fgColor-default, #e6edf3); font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 8px 0 12px; }
-.gha-summary { align-items: baseline; display: flex; gap: 8px; }
-.gha-title { font-weight: 600; }
 .gha-muted { color: var(--fgColor-muted, #8b949e); }
 .gha-error { color: var(--fgColor-danger, #ff7b72); white-space: pre-wrap; word-break: break-word; }
-.gha-steps { margin-top: 8px; }
 .gha-step + .gha-step { margin-top: 12px; }
 .gha-step { border: 1px solid var(--borderColor-muted, #21262d); border-radius: 6px; overflow: clip; scroll-margin-top: var(--gha-step-sticky-top, 0px); }
 .gha-step-title { align-items: center; background: var(--bgColor-muted, #161b22); border-bottom: 1px solid var(--borderColor-muted, #21262d); box-sizing: border-box; display: flex; position: sticky; top: var(--gha-step-sticky-top, 0px); width: 100%; z-index: 1; }
@@ -29,8 +26,8 @@
 .gha-log-chunk { content-visibility: auto; }
 .gha-log-line { display: grid; grid-template-columns: 10ch minmax(0, 1fr); min-height: 18px; }
 .gha-log-line::before { border-right: 1px solid var(--borderColor-muted, #21262d); box-sizing: border-box; color: var(--fgColor-muted, #8b949e); content: attr(data-offset); overflow: hidden; padding: 0 10px; text-align: right; text-overflow: ellipsis; user-select: none; white-space: nowrap; }
-.gha-log-timestamp { color: var(--fgColor-muted, #8b949e); display: none; overflow: hidden; padding: 0 10px; text-overflow: ellipsis; user-select: none; white-space: nowrap; }
-:host([data-gha-show-timestamps]) .gha-log-line { grid-template-columns: 10ch 28ch minmax(0, 1fr); }
+.gha-log-timestamp { border-right: 1px solid var(--borderColor-muted, #21262d); box-sizing: border-box; color: var(--fgColor-muted, #8b949e); display: none; overflow: hidden; padding: 0 10px; text-align: right; text-overflow: ellipsis; user-select: none; white-space: nowrap; }
+:host([data-gha-show-timestamps]) .gha-log-line { grid-template-columns: 10ch 12ch minmax(0, 1fr); }
 :host([data-gha-show-timestamps]) .gha-log-timestamp { display: block; }
 .gha-log-content { min-width: 0; padding: 0 10px; tab-size: 4; white-space: pre; }
 .gha-log-line--wrap .gha-log-content { overflow-wrap: anywhere; white-space: pre-wrap; }

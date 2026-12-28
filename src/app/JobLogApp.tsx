@@ -195,18 +195,12 @@ export function JobLogApp({
     };
   }, [host, liveStream, stepsUrl]);
 
-  let status: ReactNode = null;
   let body: ReactNode = null;
   if (state.status === "loading") {
-    status = <span className="gha-muted">Loading GitHub Actions log data…</span>;
+    body = <div className="gha-muted">Loading GitHub Actions log data…</div>;
   } else if (state.status === "error") {
     body = <div className="gha-error">{state.message}</div>;
   } else {
-    status = (
-      <span className="gha-muted">
-        Loaded {state.steps.length} step{state.steps.length === 1 ? "" : "s"}.
-      </span>
-    );
     body = (
       <div className="gha-steps">
         {state.steps.map((step, index) => {
@@ -270,13 +264,7 @@ export function JobLogApp({
   return (
     <>
       {actionsPortal}
-      <div className="gha-root">
-        <div className="gha-summary">
-          <span className="gha-title">GHA++</span>
-          {status}
-        </div>
-        {body}
-      </div>
+      <div className="gha-root">{body}</div>
     </>
   );
 }

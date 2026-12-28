@@ -63,7 +63,9 @@ function initializeSource(step: GitHubJobStep, stepsUrl: string): void {
   waitingForLiveOutput = ["queued", "requested", "pending", "waiting"].includes(step.status ?? "");
   sourceReady ??= wasmReady.then(() => {
     const source = resolveSource(step, stepsUrl);
-    return new LogSource(source.url, source.backscroll);
+    const parsedStart = step.started_at ? Date.parse(step.started_at) : Number.NaN;
+    const startedAtMs = Number.isFinite(parsedStart) ? parsedStart : undefined;
+    return new LogSource(source.url, source.backscroll, startedAtMs);
   });
 }
 
