@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import type { LiveLogStream } from "./alive-client";
 import { LogLoadPrioritizer } from "./prioritizer";
+import { SidebarLinks } from "./SidebarLinks";
 import {
   isCollapsedByDefault,
   isLiveStep,
@@ -21,6 +22,7 @@ export interface JobLogAppProps {
   stepsUrl: string;
   liveStream: LiveLogStream | null;
   actions: HTMLElement;
+  sidebar: HTMLElement;
   host: HTMLElement;
   onInitialLogsReady: () => void;
 }
@@ -33,6 +35,7 @@ export function JobLogApp({
   stepsUrl,
   liveStream,
   actions,
+  sidebar,
   host,
   onInitialLogsReady,
 }: JobLogAppProps) {
@@ -195,18 +198,12 @@ export function JobLogApp({
     };
   }, [host, liveStream, stepsUrl]);
 
-  let status: ReactNode = null;
   let body: ReactNode = null;
   if (state.status === "loading") {
-    status = <span className="gha-muted">Loading GitHub Actions log data…</span>;
+    body = <div className="gha-muted">Loading GitHub Actions log data…</div>;
   } else if (state.status === "error") {
     body = <div className="gha-error">{state.message}</div>;
   } else {
-    status = (
-      <span className="gha-muted">
-        Loaded {state.steps.length} step{state.steps.length === 1 ? "" : "s"}.
-      </span>
-    );
     body = (
       <div className="gha-steps">
         {state.steps.map((step, index) => {
@@ -270,13 +267,8 @@ export function JobLogApp({
   return (
     <>
       {actionsPortal}
-      <div className="gha-root">
-        <div className="gha-summary">
-          <span className="gha-title">GHA++</span>
-          {status}
-        </div>
-        {body}
-      </div>
+      <SidebarLinks container={sidebar} />
+      <div className="gha-root">{body}</div>
     </>
   );
 }

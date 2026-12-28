@@ -201,12 +201,47 @@ pub fn deduplicate_live_lines(
     lines
 }
 
+pub fn format_relative_timestamp(elapsed_ms: i64) -> String {
+    let total_seconds = (elapsed_ms.max(0) / 1_000) as u64;
+    let hours = total_seconds / 3_600;
+    let minutes = (total_seconds % 3_600) / 60;
+    let seconds = total_seconds % 60;
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m {seconds:02}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn write_timestamp_span(
+    html: &mut String,
+    timestamp: Option<DateTime<Utc>>,
+    origin: Option<DateTime<Utc>>,
+) {
+    let Some(dt) = timestamp else {
+        html.push_str("<span class=\"gha-log-timestamp\"></span>");
+        return;
+    };
+    let absolute = dt.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let label = match origin {
+        Some(start) => format_relative_timestamp(dt.signed_duration_since(start).num_milliseconds()),
+        None => absolute.clone(),
+    };
+    let _ = write!(
+        html,
+        "<span class=\"gha-log-timestamp\" title=\"{absolute}\">{label}</span>"
+    );
+}
+
 pub fn render_chunks_from(
     lines: &[LogLine],
     start_offset: u64,
     wrap_columns: usize,
     line_number_start: Option<u64>,
     expanded_groups: &HashSet<u64>,
+    timestamp_origin: Option<DateTime<Utc>>,
 ) -> Vec<RenderedChunk> {
     let mut chunks = Vec::new();
     let mut html = String::new();
@@ -238,16 +273,17 @@ pub fn render_chunks_from(
                 let expanded = expanded_groups.contains(&group_id);
                 let estimated_visual_rows = (line.visible_columns + 2).div_ceil(wrap_columns).max(1);
                 let wraps = estimated_visual_rows > 1;
-                let timestamp = line
-                    .timestamp
-                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
-                    .unwrap_or_default();
                 let wrap_class = if wraps { " gha-log-line--wrap" } else { "" };
                 let expanded_class = if expanded { " gha-log-group--open" } else { "" };
                 let chevron = if expanded { "▾" } else { "▸" };
                 let _ = write!(
                     html,
-                    "<div class=\"gha-log-line gha-log-group{expanded_class}{wrap_class}\" data-offset=\"{gutter}\" data-gha-group=\"{group_id}\" role=\"button\" tabindex=\"0\" aria-expanded=\"{expanded}\"><span class=\"gha-log-timestamp\">{timestamp}</span><span class=\"gha-log-content\"><span class=\"gha-log-group-chevron\" aria-hidden=\"true\">{chevron}</span>{}</span></div>",
+                    "<div class=\"gha-log-line gha-log-group{expanded_class}{wrap_class}\" data-offset=\"{gutter}\" data-gha-group=\"{group_id}\" role=\"button\" tabindex=\"0\" aria-expanded=\"{expanded}\">"
+                );
+                write_timestamp_span(&mut html, line.timestamp, timestamp_origin);
+                let _ = write!(
+                    html,
+                    "<span class=\"gha-log-content\"><span class=\"gha-log-group-chevron\" aria-hidden=\"true\">{chevron}</span>{}</span></div>",
                     line.html
                 );
                 rows += 1;
@@ -261,10 +297,6 @@ pub fn render_chunks_from(
                 }
                 let estimated_visual_rows = line.visible_columns.div_ceil(wrap_columns).max(1);
                 let wraps = estimated_visual_rows > 1;
-                let timestamp = line
-                    .timestamp
-                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
-                    .unwrap_or_default();
                 let wrap_class = if wraps { " gha-log-line--wrap" } else { "" };
                 let grouped_class = if active_group.is_some() {
                     " gha-log-line--grouped"
@@ -273,7 +305,12 @@ pub fn render_chunks_from(
                 };
                 let _ = write!(
                     html,
-                    "<div class=\"gha-log-line{grouped_class}{wrap_class}\" data-offset=\"{gutter}\"><span class=\"gha-log-timestamp\">{timestamp}</span><span class=\"gha-log-content\">{}</span></div>",
+                    "<div class=\"gha-log-line{grouped_class}{wrap_class}\" data-offset=\"{gutter}\">"
+                );
+                write_timestamp_span(&mut html, line.timestamp, timestamp_origin);
+                let _ = write!(
+                    html,
+                    "<span class=\"gha-log-content\">{}</span></div>",
                     line.html
                 );
                 rows += 1;
@@ -339,7 +376,8 @@ mod tests {
     use super::*;
 
     fn render_chunks(lines: &[LogLine], wrap_columns: usize) -> Vec<RenderedChunk> {
-        render_chunks_from(lines, 0, wrap_columns, Some(1), &HashSet::new())
+        let origin = lines.iter().find_map(|line| line.timestamp);
+        render_chunks_from(lines, 0, wrap_columns, Some(1), &HashSet::new(), origin)
     }
 
     #[test]
@@ -403,7 +441,7 @@ mod tests {
         assert_eq!(lines[1].timestamp, None);
         assert_eq!(lines[1].html, "plain output");
         assert_eq!(backscroll_line_number(&response[0]), Some(417));
-        let chunks = render_chunks_from(&lines, 0, 80, Some(417), &HashSet::new());
+        let chunks = render_chunks_from(&lines, 0, 80, Some(417), &HashSet::new(), lines[0].timestamp);
         assert!(chunks[0].html.contains("data-offset=\"417\""));
         assert!(chunks[0].html.contains("data-offset=\"418\""));
     }
@@ -475,7 +513,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let chunks = render_chunks_from(&lines, 0, 80, Some(417), &HashSet::new());
+        let chunks = render_chunks_from(&lines, 0, 80, Some(417), &HashSet::new(), Some(timestamp));
         assert_eq!(chunks.len(), 2);
         assert!(chunks[0].html.contains("data-offset=\"616\""));
         assert!(chunks[1].html.contains("data-offset=\"617\""));
@@ -501,7 +539,7 @@ mod tests {
             },
         ];
 
-        let chunks = render_chunks_from(&lines, 20, 80, None, &HashSet::new());
+        let chunks = render_chunks_from(&lines, 20, 80, None, &HashSet::new(), Some(timestamp));
         assert_eq!(chunks.len(), 1);
         assert!(!chunks[0].html.contains("old"));
         assert!(chunks[0].html.contains("current"));
@@ -525,7 +563,7 @@ mod tests {
         let group_id = lines[0].byte_offset;
 
         // Collapsed by default: hides inner lines and endgroup, preserves line 5 on "after group".
-        let collapsed = render_chunks_from(&lines, 0, 80, Some(1), &HashSet::new());
+        let collapsed = render_chunks_from(&lines, 0, 80, Some(1), &HashSet::new(), lines[0].timestamp);
         assert_eq!(collapsed.len(), 1);
         assert_eq!(collapsed[0].rows, 2);
         assert!(collapsed[0].html.contains("data-gha-group=\"0\""));
@@ -537,7 +575,7 @@ mod tests {
         assert!(collapsed[0].html.contains("after group"));
 
         // Expanded: shows inner lines with grouped class, still hides endgroup.
-        let expanded = render_chunks_from(&lines, 0, 80, Some(1), &HashSet::from([group_id]));
+        let expanded = render_chunks_from(&lines, 0, 80, Some(1), &HashSet::from([group_id]), lines[0].timestamp);
         assert_eq!(expanded.len(), 1);
         assert_eq!(expanded[0].rows, 4);
         assert!(expanded[0].html.contains("aria-expanded=\"true\""));
@@ -552,10 +590,34 @@ mod tests {
     fn renders_orphan_endgroup_tail_lines_visibly() {
         let mut parser = LogParser::new(100);
         let lines = parser.push_bytes(b"mid group line\n##[endgroup]\nafter\n");
-        let chunks = render_chunks_from(&lines, 100, 80, None, &HashSet::new());
+        let chunks = render_chunks_from(&lines, 100, 80, None, &HashSet::new(), None);
         assert_eq!(chunks[0].rows, 2);
         assert!(chunks[0].html.contains("mid group line"));
         assert!(chunks[0].html.contains("after"));
         assert!(!chunks[0].html.contains("##[endgroup]"));
+    }
+
+    #[test]
+    fn renders_relative_timestamps_with_absolute_hover_title() {
+        assert_eq!(format_relative_timestamp(-500), "0s");
+        assert_eq!(format_relative_timestamp(0), "0s");
+        assert_eq!(format_relative_timestamp(5_400), "5s");
+        assert_eq!(format_relative_timestamp(65_000), "1m 05s");
+        assert_eq!(format_relative_timestamp(3_665_000), "1h 01m 05s");
+
+        let start = DateTime::parse_from_rfc3339("2026-05-17T06:16:00.000Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let lines = vec![
+            LogParser::parse_line("2026-05-17T06:16:00.000Z first", 0),
+            LogParser::parse_line("2026-05-17T06:17:05.250Z second", 31),
+        ];
+        let chunks = render_chunks_from(&lines, 0, 80, Some(1), &HashSet::new(), Some(start));
+        assert!(chunks[0].html.contains(
+            "<span class=\"gha-log-timestamp\" title=\"2026-05-17T06:16:00.000Z\">0s</span>"
+        ));
+        assert!(chunks[0].html.contains(
+            "<span class=\"gha-log-timestamp\" title=\"2026-05-17T06:17:05.250Z\">1m 05s</span>"
+        ));
     }
 }

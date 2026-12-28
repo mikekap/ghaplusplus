@@ -4,7 +4,7 @@ import { JobLogApp } from "./JobLogApp";
 import appStyles from "./styles.css";
 import { LogViewClient } from "./worker-client";
 
-const JOB_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/\d+\/?$/;
+const JOB_PATH = /^\/([^/]+)\/([^/]+)\/actions\/runs\/(\d+)\/job\/\d+\/?$/;
 const SCROLL_RESTORATION_MIN_HEIGHT = "10000000px";
 
 function createScrollRestorationFloor(): HTMLStyleElement {
@@ -29,14 +29,23 @@ window.addEventListener(
 function keepHeadersSticky(host: HTMLElement): () => void {
   const style = document.createElement("style");
   style.textContent = [
-    ".PageLayout-header { position: sticky !important; top: 0 !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; border-bottom: 1px solid var(--borderColor-muted, #21262d) !important; padding-top: 8px !important; padding-bottom: 8px !important; }",
-    ".PageLayout-header .PageHeader-actions { display: flex !important; align-items: center !important; gap: 8px !important; }",
+    ".PageLayout-header { position: sticky !important; top: 0 !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; border-bottom: 1px solid var(--borderColor-muted, #21262d) !important; }",
+    ".PageLayout-header .PageHeader-actions { display: flex !important; align-items: flex-start !important; gap: 8px !important; }",
     ".PageLayout-header .PageHeader-contextBar { position: relative !important; }",
     ".PageLayout-header .PageHeader-contextBar[data-gha-scrolled] .PageHeader-parentLink { visibility: hidden !important; pointer-events: none !important; }",
-    ".gha-plusplus-scroll-top { align-items: center; appearance: none; background: transparent; border: 0; border-radius: 0 0 6px 6px; bottom: 4px; color: var(--fgColor-muted, #8b949e); cursor: pointer; display: flex; font: 12px/1 -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; justify-content: center; left: 0; opacity: 0; padding: 0 8px; pointer-events: none; position: absolute; right: 0; top: -8px; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease; }",
+    ".gha-plusplus-scroll-top { align-items: center; appearance: none; background: transparent; border: 0; border-radius: 0 0 6px 6px; bottom: 4px; color: var(--fgColor-muted, #8b949e); cursor: pointer; display: flex; font: 12px/1 -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; justify-content: center; left: 0; opacity: 0; padding: 0 8px; pointer-events: none; position: absolute; right: 0; top: -16px; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease; }",
     ".PageLayout-header .PageHeader-contextBar[data-gha-scrolled] .gha-plusplus-scroll-top { opacity: 0.7; pointer-events: auto; }",
     ".PageLayout-header .PageHeader-contextBar[data-gha-scrolled] .gha-plusplus-scroll-top:hover { background: var(--bgColor-neutral-muted, rgba(177, 186, 196, 0.12)); color: var(--fgColor-default, #e6edf3); opacity: 1; }",
     ".gha-plusplus-scroll-top:focus:not(:focus-visible) { outline: none; }",
+    ".gha-sidebar-links { list-style: none; margin: 8px 0 0; padding: 0; }",
+    ".gha-sidebar-links:empty { display: none; }",
+    ".gha-sidebar-links::after { background: var(--borderColor-muted, #21262d); content: \"\"; display: block; height: 1px; margin-top: 7px; }",
+    ".gha-sidebar-links-heading { color: var(--fgColor-muted, #8b949e); font-size: 12px; font-weight: 600; line-height: 18px; padding: 6px 16px; }",
+    ".gha-sidebar-links-list { list-style: none; margin: 0; padding: 0; }",
+    ".gha-sidebar-link { align-items: center; border-radius: 6px; color: var(--control-fgColor-rest, var(--fgColor-default, #e6edf3)); display: flex; font-size: 14px; gap: 8px; line-height: 20px; margin: 0 8px; padding: 6px 8px; text-decoration: none; }",
+    ".gha-sidebar-link:hover { background: var(--control-transparent-bgColor-hover, rgba(177, 186, 196, 0.12)); text-decoration: none; }",
+    ".gha-sidebar-link-icon { align-items: center; color: var(--fgColor-muted, #8b949e); display: inline-flex; flex: none; height: 20px; justify-content: center; width: 16px; }",
+    ".gha-sidebar-link-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
     ".PageLayout .PageLayout-pane--sticky { top: var(--gha-page-header-bottom, 0px) !important; max-height: calc(100dvh - var(--gha-page-header-bottom, 0px)) !important; }",
     ".PageLayout-content { padding-top: 0 !important; }",
     ".js-selected-check-run { background: transparent !important; }",
@@ -145,6 +154,40 @@ function mountHeaderActions(): { container: HTMLElement; dispose: () => void } {
   };
 }
 
+function mountSidebarSlot(): { container: HTMLLIElement; dispose: () => void } {
+  const container = document.createElement("li");
+  container.className = "gha-sidebar-links";
+
+  const attach = (): void => {
+    const pane = document.querySelector<HTMLElement>(".PageLayout-pane");
+    if (!pane) return;
+
+    const runDetailsAnchor = Array.from(pane.querySelectorAll<HTMLAnchorElement>("a[href]")).find(
+      (anchor) => /\/(?:usage|workflow|lockfile)$/.test(anchor.pathname),
+    );
+    const runDetailsGroup = runDetailsAnchor?.closest("ul")?.parentElement;
+    const outerList = runDetailsGroup?.parentElement;
+    if (runDetailsGroup && outerList) {
+      if (container.parentElement !== outerList || container.nextElementSibling !== runDetailsGroup) {
+        outerList.insertBefore(container, runDetailsGroup);
+      }
+    }
+  };
+
+  const pane = document.querySelector(".PageLayout-pane");
+  const observer = new MutationObserver(attach);
+  if (pane) observer.observe(pane, { childList: true, subtree: true });
+  attach();
+
+  return {
+    container,
+    dispose: () => {
+      observer.disconnect();
+      container.remove();
+    },
+  };
+}
+
 export function prepareScrollRestoration(): void {
   if (JOB_PATH.test(location.pathname) && document.readyState !== "complete") {
     pendingScrollRestorationFloor = createScrollRestorationFloor();
@@ -178,12 +221,14 @@ export function mountJobLogApp(
 
   const disposeStickyHeaders = keepHeadersSticky(host);
   const headerActions = mountHeaderActions();
+  const sidebarSlot = mountSidebarSlot();
   const root = createRoot(mountPoint);
   root.render(
     <JobLogApp
       stepsUrl={stepsUrl}
       liveStream={liveStream}
       actions={headerActions.container}
+      sidebar={sidebarSlot.container}
       host={host}
       onInitialLogsReady={removeScrollRestorationFloor}
     />,
@@ -196,6 +241,7 @@ export function mountJobLogApp(
     liveStream?.close();
     removeScrollRestorationFloor();
     observer.disconnect();
+    sidebarSlot.dispose();
     headerActions.dispose();
     disposeStickyHeaders();
     root.unmount();

@@ -5,6 +5,8 @@ use crate::parser::{
 use std::collections::HashSet;
 
 #[cfg(target_arch = "wasm32")]
+use chrono::{DateTime, Utc};
+#[cfg(target_arch = "wasm32")]
 use crate::parser::{render_chunks_from, RenderedChunk, MIN_WRAP_COLUMNS};
 #[cfg(target_arch = "wasm32")]
 use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
@@ -253,6 +255,7 @@ pub struct LogSource {
     client: reqwest::Client,
     source_url: String,
     backscroll: bool,
+    step_started_at: Option<DateTime<Utc>>,
     fetched: Rc<RefCell<Option<LogData>>>,
 }
 
@@ -260,6 +263,7 @@ pub struct LogSource {
 #[wasm_bindgen]
 pub struct LogView {
     fetched: Rc<RefCell<Option<LogData>>>,
+    step_started_at: Option<DateTime<Utc>>,
     start: Cell<Option<u64>>,
     wrap_columns: Cell<u32>,
     expanded_groups: RefCell<HashSet<u64>>,
@@ -269,12 +273,16 @@ pub struct LogView {
 #[wasm_bindgen]
 impl LogSource {
     #[wasm_bindgen(constructor)]
-    pub fn new(source_url: String, backscroll: bool) -> Self {
+    pub fn new(source_url: String, backscroll: bool, started_at_ms: Option<f64>) -> Self {
         let fetched = backscroll.then(LogData::empty_backscroll);
+        let step_started_at = started_at_ms
+            .filter(|value| value.is_finite())
+            .and_then(|value| DateTime::<Utc>::from_timestamp_millis(value as i64));
         Self {
             client: reqwest::Client::new(),
             source_url,
             backscroll,
+            step_started_at,
             fetched: Rc::new(RefCell::new(fetched)),
         }
     }
@@ -282,6 +290,7 @@ impl LogSource {
     pub fn create_view(&self, wrap_columns: u32) -> LogView {
         LogView {
             fetched: Rc::clone(&self.fetched),
+            step_started_at: self.step_started_at,
             start: Cell::new(None),
             wrap_columns: Cell::new(wrap_columns.max(MIN_WRAP_COLUMNS as u32)),
             expanded_groups: RefCell::new(HashSet::new()),
@@ -461,6 +470,12 @@ impl LogView {
             .map_or(start == 0, |line_number| line_number == 1);
         let line_number_start = fetched.line_number_start.or_else(|| complete.then_some(1));
         let expanded_groups = self.expanded_groups.borrow();
+        let first_line_ts = fetched.elements.iter().find_map(|line| line.timestamp);
+        let timestamp_origin = if complete {
+            first_line_ts.or(self.step_started_at)
+        } else {
+            self.step_started_at.or(first_line_ts)
+        };
         serde_wasm_bindgen::to_value(&RenderedLog {
             chunks: render_chunks_from(
                 &fetched.elements,
@@ -468,6 +483,7 @@ impl LogView {
                 wrap_columns as usize,
                 line_number_start,
                 &expanded_groups,
+                timestamp_origin,
             ),
             complete,
             wrap_columns,
@@ -676,13 +692,13 @@ mod tests {
         let (prev_range, prev_bytes) = slice_range(full, prev_start as usize, prev_end as usize);
         data.prepend_range(prev_range, prev_bytes);
 
-        let unexpanded = render_chunks_from(&data.elements, view_start, 80, None, &HashSet::new());
+        let unexpanded = render_chunks_from(&data.elements, view_start, 80, None, &HashSet::new(), None);
         assert_eq!(unexpanded.len(), 1);
         assert!(!unexpanded[0].html.contains("first line"));
         assert!(!unexpanded[0].html.contains("second boundary line"));
         assert!(unexpanded[0].html.contains("third line"));
 
-        let expanded = render_chunks_from(&data.elements, data.start, 80, Some(1), &HashSet::new());
+        let expanded = render_chunks_from(&data.elements, data.start, 80, Some(1), &HashSet::new(), None);
         assert!(expanded[0].html.contains("first line"));
         assert!(expanded[0].html.contains("second boundary line"));
         assert!(expanded[0].html.contains("third line"));
