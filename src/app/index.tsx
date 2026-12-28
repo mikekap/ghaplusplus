@@ -102,7 +102,13 @@ function mountHeaderActions(): { container: HTMLElement; dispose: () => void } {
 
   const updateScrollTopVisibility = (): void => {
     const contextBar = scrollTopButton.parentElement;
-    contextBar?.toggleAttribute("data-gha-scrolled", window.scrollY > 0);
+    const header = contextBar?.closest(".PageLayout-header");
+    const stuck =
+      window.scrollY > 0
+      && header !== null
+      && header !== undefined
+      && Math.floor(header.getBoundingClientRect().top) <= 0;
+    contextBar?.toggleAttribute("data-gha-scrolled", stuck);
   };
 
   const attach = (): void => {
