@@ -188,6 +188,24 @@ function mountSidebarSlot(): { container: HTMLLIElement; dispose: () => void } {
   };
 }
 
+function releaseBrowserFind(): () => void {
+  const handleKeydown = (event: KeyboardEvent): void => {
+    if (
+      (event.metaKey || event.ctrlKey)
+      && !event.altKey
+      && !event.shiftKey
+      && event.key.toLowerCase() === "f"
+    ) {
+      event.stopImmediatePropagation();
+    }
+  };
+  for (const el of document.querySelectorAll(".js-checks-log-toolbar [data-hotkey]")) {
+    el.removeAttribute("data-hotkey");
+  }
+  window.addEventListener("keydown", handleKeydown, true);
+  return () => window.removeEventListener("keydown", handleKeydown, true);
+}
+
 export function prepareScrollRestoration(): void {
   if (JOB_PATH.test(location.pathname) && document.readyState !== "complete") {
     pendingScrollRestorationFloor = createScrollRestorationFloor();
@@ -220,6 +238,7 @@ export function mountJobLogApp(
   logContainer.insertAdjacentElement("afterend", host);
 
   const disposeStickyHeaders = keepHeadersSticky(host);
+  const disposeBrowserFind = releaseBrowserFind();
   const headerActions = mountHeaderActions();
   const sidebarSlot = mountSidebarSlot();
   const root = createRoot(mountPoint);
@@ -243,6 +262,7 @@ export function mountJobLogApp(
     observer.disconnect();
     sidebarSlot.dispose();
     headerActions.dispose();
+    disposeBrowserFind();
     disposeStickyHeaders();
     root.unmount();
     host.remove();

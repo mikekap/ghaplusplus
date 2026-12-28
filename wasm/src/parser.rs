@@ -12,6 +12,73 @@ pub enum LogLineKind {
     Normal,
     GroupStart,
     GroupEnd,
+    Command,
+    Error,
+    Warning,
+    Notice,
+    Debug,
+    Section,
+    Info,
+    Verbose,
+}
+
+impl LogLineKind {
+    fn css_class(self) -> &'static str {
+        match self {
+            Self::Command => " gha-log-line--command",
+            Self::Error => " gha-log-line--error",
+            Self::Warning => " gha-log-line--warning",
+            Self::Notice => " gha-log-line--notice",
+            Self::Debug => " gha-log-line--debug",
+            Self::Section => " gha-log-line--section",
+            Self::Info => " gha-log-line--info",
+            Self::Verbose => " gha-log-line--verbose",
+            Self::Normal | Self::GroupStart | Self::GroupEnd => "",
+        }
+    }
+}
+
+fn parse_directive(raw_text: &str) -> (LogLineKind, &str) {
+    let (double_hash, after_open) = if let Some(rest) = raw_text.strip_prefix("##[") {
+        (true, rest)
+    } else if let Some(rest) = raw_text.strip_prefix('[') {
+        (false, rest)
+    } else {
+        return (LogLineKind::Normal, raw_text);
+    };
+
+    let Some((tag, content)) = after_open.split_once(']') else {
+        return (LogLineKind::Normal, raw_text);
+    };
+
+    let kind = if tag.eq_ignore_ascii_case("group") {
+        Some(LogLineKind::GroupStart)
+    } else if tag.eq_ignore_ascii_case("endgroup") {
+        Some(LogLineKind::GroupEnd)
+    } else if tag.eq_ignore_ascii_case("command") {
+        Some(LogLineKind::Command)
+    } else if tag.eq_ignore_ascii_case("section") {
+        Some(LogLineKind::Section)
+    } else if tag.eq_ignore_ascii_case("verbose") {
+        Some(LogLineKind::Verbose)
+    } else if double_hash && tag.eq_ignore_ascii_case("error") {
+        Some(LogLineKind::Error)
+    } else if double_hash && tag.eq_ignore_ascii_case("warning") {
+        Some(LogLineKind::Warning)
+    } else if double_hash && tag.eq_ignore_ascii_case("notice") {
+        Some(LogLineKind::Notice)
+    } else if double_hash && tag.eq_ignore_ascii_case("debug") {
+        Some(LogLineKind::Debug)
+    } else if double_hash && tag.eq_ignore_ascii_case("info") {
+        Some(LogLineKind::Info)
+    } else {
+        None
+    };
+
+    match kind {
+        Some(kind) => (kind, content),
+        None => (LogLineKind::Normal, raw_text),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,19 +148,16 @@ impl LogParser {
         raw_text: &str,
         byte_offset: u64,
     ) -> LogLine {
-        let (kind, content) = if let Some(title) = raw_text.strip_prefix("##[group]") {
-            (LogLineKind::GroupStart, title)
-        } else if raw_text.starts_with("##[endgroup]") {
+        let (kind, content) = parse_directive(raw_text);
+        if kind == LogLineKind::GroupEnd {
             return LogLine {
-                kind: LogLineKind::GroupEnd,
+                kind,
                 timestamp,
                 html: String::new(),
                 visible_columns: 0,
                 byte_offset,
             };
-        } else {
-            (LogLineKind::Normal, raw_text)
-        };
+        }
 
         let html = ansi_to_html::convert(content)
             .unwrap_or_else(|_| html_escape::encode_text(content).to_string());
@@ -289,7 +353,7 @@ pub fn render_chunks_from(
                 rows += 1;
                 estimated_height += estimated_visual_rows * LINE_HEIGHT_PX;
             }
-            LogLineKind::Normal => {
+            kind => {
                 if let Some(group_id) = active_group {
                     if !expanded_groups.contains(&group_id) {
                         continue;
@@ -303,9 +367,10 @@ pub fn render_chunks_from(
                 } else {
                     ""
                 };
+                let level_class = kind.css_class();
                 let _ = write!(
                     html,
-                    "<div class=\"gha-log-line{grouped_class}{wrap_class}\" data-offset=\"{gutter}\">"
+                    "<div class=\"gha-log-line{level_class}{grouped_class}{wrap_class}\" data-offset=\"{gutter}\">"
                 );
                 write_timestamp_span(&mut html, line.timestamp, timestamp_origin);
                 let _ = write!(
@@ -619,5 +684,36 @@ mod tests {
         assert!(chunks[0].html.contains(
             "<span class=\"gha-log-timestamp\" title=\"2026-05-17T06:17:05.250Z\">1m 05s</span>"
         ));
+    }
+
+    #[test]
+    fn parses_and_styles_command_and_level_directives() {
+        let lines = vec![
+            LogParser::parse_line("2026-05-17T06:16:00Z [command]/usr/bin/git version", 0),
+            LogParser::parse_line("2026-05-17T06:16:01Z ##[error]boom", 48),
+            LogParser::parse_line("2026-05-17T06:16:02Z ##[warning]careful", 80),
+            LogParser::parse_line("2026-05-17T06:16:03Z ##[notice]fyi", 116),
+            LogParser::parse_line("2026-05-17T06:16:04Z ##[debug]trace", 148),
+            LogParser::parse_line("2026-05-17T06:16:05Z [error]plain app log", 182),
+        ];
+
+        assert_eq!(lines[0].kind, LogLineKind::Command);
+        assert_eq!(lines[0].html, "/usr/bin/git version");
+        assert_eq!(lines[1].kind, LogLineKind::Error);
+        assert_eq!(lines[1].html, "boom");
+        assert_eq!(lines[2].kind, LogLineKind::Warning);
+        assert_eq!(lines[3].kind, LogLineKind::Notice);
+        assert_eq!(lines[4].kind, LogLineKind::Debug);
+        assert_eq!(lines[5].kind, LogLineKind::Normal);
+        assert_eq!(lines[5].html, "[error]plain app log");
+
+        let chunks = render_chunks(&lines, 80);
+        assert!(chunks[0].html.contains("gha-log-line--command"));
+        assert!(chunks[0].html.contains("gha-log-line--error"));
+        assert!(chunks[0].html.contains("gha-log-line--warning"));
+        assert!(chunks[0].html.contains("gha-log-line--notice"));
+        assert!(chunks[0].html.contains("gha-log-line--debug"));
+        assert!(!chunks[0].html.contains("[command]"));
+        assert!(chunks[0].html.contains("[error]plain app log"));
     }
 }
