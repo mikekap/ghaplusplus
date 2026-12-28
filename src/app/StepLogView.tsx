@@ -1,13 +1,11 @@
 import type { MouseEvent, ReactNode } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  computeFollowScrollY,
-  isUpwardScrollKey,
-  shouldReengageFollow,
-} from "./follow";
 import type { LogViewClient } from "./worker-client";
 
 const QUEUED_STEP_STATUSES = ["queued", "requested", "pending", "waiting"];
+const FOLLOW_BOTTOM_MARGIN_RATIO = 0.1;
+const FOLLOW_REENGAGE_ABOVE_ANCHOR_PX = 80;
+const FOLLOW_REENGAGE_BELOW_VIEWPORT_PX = 32;
 
 export interface JobStep extends GitHubJobStep {
   logView?: LogViewClient;
@@ -113,7 +111,6 @@ export interface StepLogViewProps {
   index: number;
   isActiveLiveStep: boolean;
   following: boolean;
-  followJumpSeq: number;
   onFollow: () => void;
   onStopFollowing: () => void;
 }
@@ -123,7 +120,6 @@ export function StepLogView({
   index,
   isActiveLiveStep,
   following,
-  followJumpSeq,
   onFollow,
   onStopFollowing,
 }: StepLogViewProps) {
@@ -132,7 +128,6 @@ export function StepLogView({
   const [fetchingPrevious, setFetchingPrevious] = useState(false);
   const logContainer = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
-  const lastHandledJumpSeq = useRef(0);
   const lastScrollY = useRef(window.scrollY);
   const syncFollow = useRef<(() => void) | null>(null);
   const live = isLiveStep(step);
@@ -173,42 +168,44 @@ export function StepLogView({
     const target = section.current;
     if (!isActiveLiveStep || !live || collapsed || !target) return undefined;
 
-    let jumpPending = followJumpSeq !== lastHandledJumpSeq.current;
-    lastHandledJumpSeq.current = followJumpSeq;
     lastScrollY.current = window.scrollY;
 
-    const scrollToFollowTarget = (allowUpwardJump: boolean): void => {
-      const targetY = computeFollowScrollY(
-        target.getBoundingClientRect().bottom,
-        window.scrollY,
-        window.innerHeight,
-      );
-      if (allowUpwardJump || targetY > window.scrollY) {
-        window.scrollTo({ top: targetY, behavior: "instant" });
+    const anchorY = (): number =>
+      window.innerHeight - Math.round(window.innerHeight * FOLLOW_BOTTOM_MARGIN_RATIO);
+
+    const targetScrollY = (): number =>
+      Math.max(0, Math.round(target.getBoundingClientRect().bottom + window.scrollY - anchorY()));
+
+    const scrollToBottom = (allowUpward: boolean): void => {
+      if (!following) return;
+      const nextY = targetScrollY();
+      if (allowUpward || nextY > window.scrollY) {
+        window.scrollTo({ top: nextY, behavior: "instant" });
         lastScrollY.current = window.scrollY;
       }
     };
 
-    const followNow = (): void => {
-      if (!following) return;
-      const shouldJump = jumpPending;
-      jumpPending = false;
-      scrollToFollowTarget(shouldJump);
+    const followDown = (): void => scrollToBottom(false);
+    const stopFollowing = (): void => {
+      syncFollow.current = null;
+      onStopFollowing();
     };
 
-    syncFollow.current = following ? followNow : null;
+    syncFollow.current = following ? followDown : null;
 
     const handleWheel = (event: WheelEvent): void => {
-      if (following && event.deltaY < 0) {
-        syncFollow.current = null;
-        onStopFollowing();
-      }
+      if (following && event.deltaY < 0) stopFollowing();
     };
 
     const handleKeydown = (event: KeyboardEvent): void => {
-      if (following && isUpwardScrollKey(event)) {
-        syncFollow.current = null;
-        onStopFollowing();
+      if (
+        following
+        && (event.key === "ArrowUp"
+          || event.key === "PageUp"
+          || event.key === "Home"
+          || (event.key === " " && event.shiftKey))
+      ) {
+        stopFollowing();
       }
     };
 
@@ -219,36 +216,32 @@ export function StepLogView({
       if (deltaY === 0) return;
 
       if (following) {
-        if (deltaY < 0) {
-          syncFollow.current = null;
-          onStopFollowing();
-        }
+        if (deltaY < 0) stopFollowing();
         return;
       }
 
-      if (
-        shouldReengageFollow(
-          target.getBoundingClientRect().bottom,
-          currentY,
-          window.innerHeight,
-          deltaY,
-        )
-      ) {
-        onFollow();
+      if (deltaY > 0 && targetScrollY() > 0) {
+        const bottom = target.getBoundingClientRect().bottom;
+        if (
+          bottom >= anchorY() - FOLLOW_REENGAGE_ABOVE_ANCHOR_PX
+          && bottom <= window.innerHeight + FOLLOW_REENGAGE_BELOW_VIEWPORT_PX
+        ) {
+          onFollow();
+        }
       }
     };
 
-    const observer = new ResizeObserver(followNow);
+    const observer = new ResizeObserver(followDown);
     if (following) {
       observer.observe(target);
       if (target.parentElement) observer.observe(target.parentElement);
-      followNow();
+      scrollToBottom(true);
     }
 
     window.addEventListener("wheel", handleWheel, { passive: true });
     window.addEventListener("keydown", handleKeydown);
     window.addEventListener("scroll", handleScroll, { passive: true });
-    window.addEventListener("resize", followNow);
+    window.addEventListener("resize", followDown);
 
     return () => {
       syncFollow.current = null;
@@ -256,9 +249,9 @@ export function StepLogView({
       window.removeEventListener("wheel", handleWheel);
       window.removeEventListener("keydown", handleKeydown);
       window.removeEventListener("scroll", handleScroll);
-      window.removeEventListener("resize", followNow);
+      window.removeEventListener("resize", followDown);
     };
-  }, [collapsed, followJumpSeq, following, isActiveLiveStep, live, onFollow, onStopFollowing]);
+  }, [collapsed, following, isActiveLiveStep, live, onFollow, onStopFollowing]);
 
   const title = step.name || `Step ${step.number ?? index + 1}`;
   const duration = stepDuration(step);

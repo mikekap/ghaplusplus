@@ -40,7 +40,6 @@ export function JobLogApp({
   const [initialLoadsComplete, setInitialLoadsComplete] = useState(false);
   const [timestampsShown, setTimestampsShown] = useState(false);
   const [following, setFollowing] = useState(false);
-  const [followJumpSeq, setFollowJumpSeq] = useState(0);
   const [pageLoadComplete, setPageLoadComplete] = useState(document.readyState === "complete");
   const scrollFloorRemoved = useRef(false);
   const autoFollowChecked = useRef(false);
@@ -226,7 +225,6 @@ export function JobLogApp({
                 index={index}
                 isActiveLiveStep={key === activeLiveStepKey}
                 following={following && key === activeLiveStepKey}
-                followJumpSeq={key === activeLiveStepKey ? followJumpSeq : 0}
                 onFollow={handleFollow}
                 onStopFollowing={handleStopFollowing}
               />
@@ -246,14 +244,7 @@ export function JobLogApp({
           type="button"
           aria-pressed={following}
           title={following ? "Stop following live output" : "Jump to and follow live output"}
-          onClick={() => {
-            if (following) {
-              setFollowing(false);
-            } else {
-              setFollowJumpSeq((value) => value + 1);
-              setFollowing(true);
-            }
-          }}
+          onClick={() => setFollowing((value) => !value)}
         >
           {following ? "Following" : "Follow"}
         </button>
