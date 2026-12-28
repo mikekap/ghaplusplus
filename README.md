@@ -2,6 +2,28 @@
 
 A Chrome extension to make Github actions easier to use in the browser!
 
+## Screenshots
+
+### Sidebar PR & workflow links, collapsible groups, and command highlighting
+![GHA++ overview with sidebar PR and workflow links, collapsible groups, and command highlighting](docs/screenshots/overview.png)
+
+### Relative timestamps and sticky scroll-to-top header
+![Relative step-start timestamps with sticky job header and scroll-to-top bar](docs/screenshots/relative-timestamps.png)
+
+### Fullscreen log viewer for large logs and scoped Cmd+F
+![Fullscreen modal log viewer for multi-range logs](docs/screenshots/fullscreen-dialog.png)
+
+### Auto-expanded failures, error directives, and ANSI colors
+![Auto-expanded failing step with error highlighting](docs/screenshots/failure-steps.png)
+
+<details>
+<summary>More screenshots (large-log banner &amp; ANSI color palette)</summary>
+
+![Large log tail banner opening fullscreen](docs/screenshots/large-log-banner.png)
+![ANSI 16-color, 256-color, and 24-bit truecolor support](docs/screenshots/ansi-colors.png)
+
+</details>
+
 ## Features
 
 - Non-virtualized rendering of the logs. Virtualization is handled by the browser itself via `content-visibility: auto`.
