@@ -106,6 +106,7 @@ function createView(source: LogSource, port: MessagePort, wrapColumns: number): 
   let revision = 0;
 
   const postError = (error: unknown): void => {
+    console.error("GHA++ log worker error:", error);
     if (!closed) port.postMessage({ type: "error", message: errorMessage(error) } satisfies LogViewEvent);
   };
   const render = (log: unknown): void => {
