@@ -163,7 +163,8 @@ export function StepLogView({
   }, [collapsed, following, isActiveLiveStep]);
 
   // Track active live step: pin bottom edge synchronously before paint while following,
-  // cancel immediately on any upward scroll, and re-engage when scrolling back to the bottom edge.
+  // cancel only when scrolled so the bottom edge leaves the viewport, and re-engage when
+  // scrolling back down to the bottom edge.
   useLayoutEffect(() => {
     const target = section.current;
     if (!isActiveLiveStep || !live || collapsed || !target) return undefined;
@@ -173,13 +174,17 @@ export function StepLogView({
     const anchorY = (): number =>
       window.innerHeight - Math.round(window.innerHeight * FOLLOW_BOTTOM_MARGIN_RATIO);
 
-    const targetScrollY = (): number =>
-      Math.max(0, Math.round(target.getBoundingClientRect().bottom + window.scrollY - anchorY()));
+    let followEdgeY = anchorY();
+
+    const targetScrollY = (edgeY = anchorY()): number =>
+      Math.max(0, Math.round(target.getBoundingClientRect().bottom + window.scrollY - edgeY));
 
     const scrollToBottom = (allowUpward: boolean): void => {
       if (!following) return;
-      const nextY = targetScrollY();
+      const edgeY = allowUpward ? anchorY() : followEdgeY;
+      const nextY = targetScrollY(edgeY);
       if (allowUpward || nextY > window.scrollY) {
+        if (allowUpward) followEdgeY = anchorY();
         window.scrollTo({ top: nextY, behavior: "instant" });
         lastScrollY.current = window.scrollY;
       }
@@ -193,35 +198,25 @@ export function StepLogView({
 
     syncFollow.current = following ? followDown : null;
 
-    const handleWheel = (event: WheelEvent): void => {
-      if (following && event.deltaY < 0) stopFollowing();
-    };
-
-    const handleKeydown = (event: KeyboardEvent): void => {
-      if (
-        following
-        && (event.key === "ArrowUp"
-          || event.key === "PageUp"
-          || event.key === "Home"
-          || (event.key === " " && event.shiftKey))
-      ) {
-        stopFollowing();
-      }
-    };
-
     const handleScroll = (): void => {
       const currentY = window.scrollY;
       const deltaY = currentY - lastScrollY.current;
       lastScrollY.current = currentY;
       if (deltaY === 0) return;
 
+      const bottom = target.getBoundingClientRect().bottom;
       if (following) {
-        if (deltaY < 0) stopFollowing();
+        if (deltaY < 0) {
+          if (bottom > window.innerHeight) {
+            stopFollowing();
+          } else {
+            followEdgeY = Math.max(anchorY(), bottom);
+          }
+        }
         return;
       }
 
       if (deltaY > 0 && targetScrollY() > 0) {
-        const bottom = target.getBoundingClientRect().bottom;
         if (
           bottom >= anchorY() - FOLLOW_REENGAGE_ABOVE_ANCHOR_PX
           && bottom <= window.innerHeight + FOLLOW_REENGAGE_BELOW_VIEWPORT_PX
@@ -231,25 +226,31 @@ export function StepLogView({
       }
     };
 
+    const handleResize = (): void => {
+      followEdgeY = Math.min(window.innerHeight, Math.max(anchorY(), followEdgeY));
+      followDown();
+    };
+
     const observer = new ResizeObserver(followDown);
     if (following) {
       observer.observe(target);
       if (target.parentElement) observer.observe(target.parentElement);
-      scrollToBottom(true);
+      const bottom = target.getBoundingClientRect().bottom;
+      if (bottom < 0 || bottom > window.innerHeight) {
+        scrollToBottom(true);
+      } else {
+        followEdgeY = Math.max(anchorY(), bottom);
+      }
     }
 
-    window.addEventListener("wheel", handleWheel, { passive: true });
-    window.addEventListener("keydown", handleKeydown);
     window.addEventListener("scroll", handleScroll, { passive: true });
-    window.addEventListener("resize", followDown);
+    window.addEventListener("resize", handleResize);
 
     return () => {
       syncFollow.current = null;
       observer.disconnect();
-      window.removeEventListener("wheel", handleWheel);
-      window.removeEventListener("keydown", handleKeydown);
       window.removeEventListener("scroll", handleScroll);
-      window.removeEventListener("resize", followDown);
+      window.removeEventListener("resize", handleResize);
     };
   }, [collapsed, following, isActiveLiveStep, live, onFollow, onStopFollowing]);
 

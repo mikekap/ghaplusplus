@@ -2,7 +2,7 @@
 .gha-root { background: var(--bgColor-default, #0d1117); border: 1px solid var(--borderColor-default, #30363d); border-radius: 6px; color: var(--fgColor-default, #e6edf3); font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 8px 0; padding: 12px; }
 .gha-title { font-weight: 600; margin-bottom: 4px; }
 .gha-muted { color: var(--fgColor-muted, #8b949e); }
-.gha-error { color: var(--fgColor-danger, #ff7b72); }
+.gha-error { color: var(--fgColor-danger, #ff7b72); white-space: pre-wrap; word-break: break-word; }
 .gha-steps { margin-top: 12px; }
 .gha-step + .gha-step { margin-top: 12px; }
 .gha-step { border: 1px solid var(--borderColor-muted, #21262d); border-radius: 6px; overflow: clip; scroll-margin-top: var(--gha-step-sticky-top, 0px); }

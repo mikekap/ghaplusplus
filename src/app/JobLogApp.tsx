@@ -39,10 +39,9 @@ export function JobLogApp({
   const [state, setState] = useState<JobLogState>({ status: "loading" });
   const [initialLoadsComplete, setInitialLoadsComplete] = useState(false);
   const [timestampsShown, setTimestampsShown] = useState(false);
-  const [following, setFollowing] = useState(false);
+  const [following, setFollowing] = useState(() => liveStream !== null);
   const [pageLoadComplete, setPageLoadComplete] = useState(document.readyState === "complete");
   const scrollFloorRemoved = useRef(false);
-  const autoFollowChecked = useRef(false);
 
   const handleFollow = useCallback(() => setFollowing(true), []);
   const handleStopFollowing = useCallback(() => setFollowing(false), []);
@@ -64,14 +63,6 @@ export function JobLogApp({
   useEffect(() => {
     if (!isJobLive && following) setFollowing(false);
   }, [following, isJobLive]);
-
-  useEffect(() => {
-    if (autoFollowChecked.current || state.status !== "ready" || !initialLoadsComplete) return;
-    autoFollowChecked.current = true;
-    if (activeLiveStepKey !== null && window.scrollY === 0) {
-      setFollowing(true);
-    }
-  }, [activeLiveStepKey, initialLoadsComplete, state.status]);
 
   useEffect(() => {
     if (pageLoadComplete) return undefined;
@@ -113,7 +104,7 @@ export function JobLogApp({
     const controller = new AbortController();
     const { signal } = controller;
     setInitialLoadsComplete(false);
-    autoFollowChecked.current = false;
+    setFollowing(liveStream !== null);
     const prioritizer = new LogLoadPrioritizer(signal, () => {
       if (!signal.aborted) setInitialLoadsComplete(true);
     });
