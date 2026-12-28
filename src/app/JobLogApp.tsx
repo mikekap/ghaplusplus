@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import type { LiveLogStream } from "./alive-client";
 import { LogLoadPrioritizer } from "./prioritizer";
 import { SidebarLinks } from "./SidebarLinks";
+import { StepLogDialog } from "./StepLogDialog";
 import {
   isCollapsedByDefault,
   isLiveStep,
@@ -43,11 +44,21 @@ export function JobLogApp({
   const [initialLoadsComplete, setInitialLoadsComplete] = useState(false);
   const [timestampsShown, setTimestampsShown] = useState(false);
   const [following, setFollowing] = useState(() => liveStream !== null);
+  const [fullscreenStepKey, setFullscreenStepKey] = useState<string | null>(null);
   const [pageLoadComplete, setPageLoadComplete] = useState(document.readyState === "complete");
   const scrollFloorRemoved = useRef(false);
 
   const handleFollow = useCallback(() => setFollowing(true), []);
   const handleStopFollowing = useCallback(() => setFollowing(false), []);
+  const handleToggleTimestamps = useCallback(() => {
+    setTimestampsShown((shown) => {
+      const next = !shown;
+      host.toggleAttribute("data-gha-show-timestamps", next);
+      LogViewClient.resize(host, true);
+      return next;
+    });
+  }, [host]);
+  const handleCloseFullscreen = useCallback(() => setFullscreenStepKey(null), []);
 
   const activeLiveStepKey =
     state.status === "ready"
@@ -217,6 +228,7 @@ export function JobLogApp({
               following={following && key === activeLiveStepKey}
               onFollow={handleFollow}
               onStopFollowing={handleStopFollowing}
+              onOpenFullscreen={() => setFullscreenStepKey(key)}
             />
           );
         })}
@@ -241,12 +253,7 @@ export function JobLogApp({
       <button
         className="Button Button--secondary Button--medium"
         type="button"
-        onClick={() => {
-          const nextTimestampsShown = !timestampsShown;
-          host.toggleAttribute("data-gha-show-timestamps", nextTimestampsShown);
-          setTimestampsShown(nextTimestampsShown);
-          LogViewClient.resize(host, true);
-        }}
+        onClick={handleToggleTimestamps}
       >
         {timestampsShown ? "Hide timestamps" : "Show timestamps"}
       </button>
@@ -264,11 +271,30 @@ export function JobLogApp({
     actions,
   );
 
+  const fullscreenStepEntry =
+    state.status === "ready" && fullscreenStepKey !== null
+      ? (() => {
+          const index = state.steps.findIndex((step, i) => stepKey(step, i) === fullscreenStepKey);
+          return index >= 0 && state.steps[index].logView
+            ? { step: state.steps[index], index }
+            : null;
+        })()
+      : null;
+
   return (
     <>
       {actionsPortal}
       <SidebarLinks container={sidebar} />
       <div className="gha-root">{body}</div>
+      {fullscreenStepEntry && (
+        <StepLogDialog
+          step={fullscreenStepEntry.step}
+          index={fullscreenStepEntry.index}
+          timestampsShown={timestampsShown}
+          onToggleTimestamps={handleToggleTimestamps}
+          onClose={handleCloseFullscreen}
+        />
+      )}
     </>
   );
 }
