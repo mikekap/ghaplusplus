@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import type { LiveLogStream } from "./alive-client";
 import { LogLoadPrioritizer } from "./prioritizer";
+import { SidebarLinks } from "./SidebarLinks";
 import {
   isCollapsedByDefault,
   isLiveStep,
@@ -21,6 +22,7 @@ export interface JobLogAppProps {
   stepsUrl: string;
   liveStream: LiveLogStream | null;
   actions: HTMLElement;
+  sidebar: HTMLElement;
   host: HTMLElement;
   onInitialLogsReady: () => void;
 }
@@ -33,6 +35,7 @@ export function JobLogApp({
   stepsUrl,
   liveStream,
   actions,
+  sidebar,
   host,
   onInitialLogsReady,
 }: JobLogAppProps) {
@@ -264,6 +267,7 @@ export function JobLogApp({
   return (
     <>
       {actionsPortal}
+      <SidebarLinks container={sidebar} />
       <div className="gha-root">{body}</div>
     </>
   );

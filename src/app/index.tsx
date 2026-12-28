@@ -7,11 +7,6 @@ import { LogViewClient } from "./worker-client";
 const JOB_PATH = /^\/([^/]+)\/([^/]+)\/actions\/runs\/(\d+)\/job\/\d+\/?$/;
 const SCROLL_RESTORATION_MIN_HEIGHT = "10000000px";
 
-const PR_ICON_SVG =
-  '<svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16" fill="currentColor"><path d="M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z"></path></svg>';
-const WORKFLOW_ICON_SVG =
-  '<svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16" fill="currentColor"><path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Zm4.879-2.773 4.264 2.559a.25.25 0 0 1 0 .428l-4.264 2.559A.25.25 0 0 1 6 10.559V5.442a.25.25 0 0 1 .379-.215Z"></path></svg>';
-
 function createScrollRestorationFloor(): HTMLStyleElement {
   const floor = document.createElement("style");
   floor.textContent = `html, body { min-height: ${SCROLL_RESTORATION_MIN_HEIGHT} !important; }`;
@@ -43,6 +38,7 @@ function keepHeadersSticky(host: HTMLElement): () => void {
     ".PageLayout-header .PageHeader-contextBar[data-gha-scrolled] .gha-plusplus-scroll-top:hover { background: var(--bgColor-neutral-muted, rgba(177, 186, 196, 0.12)); color: var(--fgColor-default, #e6edf3); opacity: 1; }",
     ".gha-plusplus-scroll-top:focus:not(:focus-visible) { outline: none; }",
     ".gha-sidebar-links { list-style: none; margin: 8px 0 0; padding: 0; }",
+    ".gha-sidebar-links:empty { display: none; }",
     ".gha-sidebar-links::after { background: var(--borderColor-muted, #21262d); content: \"\"; display: block; height: 1px; margin-top: 7px; }",
     ".gha-sidebar-links-heading { color: var(--fgColor-muted, #8b949e); font-size: 12px; font-weight: 600; line-height: 18px; padding: 6px 16px; }",
     ".gha-sidebar-links-list { list-style: none; margin: 0; padding: 0; }",
@@ -158,176 +154,22 @@ function mountHeaderActions(): { container: HTMLElement; dispose: () => void } {
   };
 }
 
-interface SidebarLink {
-  href: string;
-  label: string;
-  iconSvg: string;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function findInlinePullRequestNumber(owner: string, repo: string): string | null {
-  const fromQuery = new URLSearchParams(location.search).get("pr");
-  if (fromQuery && /^\d+$/.test(fromQuery)) return fromQuery;
-
-  const partialWithPr = document.querySelector<HTMLElement>('[data-url*="pr="]');
-  const partialUrl = partialWithPr?.getAttribute("data-url");
-  if (partialUrl) {
-    const match = partialUrl.match(/[?&]pr=(\d+)\b/);
-    if (match) return match[1];
-  }
-
-  const prPrefix = `/${owner}/${repo}/pull/`;
-  const existingLink = document.querySelector<HTMLAnchorElement>(
-    `main a[href^="${CSS.escape(prPrefix)}"]`,
-  );
-  const hrefMatch = existingLink?.getAttribute("href")?.match(/\/pull\/(\d+)\b/);
-  return hrefMatch ? hrefMatch[1] : null;
-}
-
-async function fetchPullRequestNumber(
-  owner: string,
-  repo: string,
-  runId: string,
-  signal: AbortSignal,
-): Promise<string | null> {
-  try {
-    const response = await fetch(`/${owner}/${repo}/actions/runs/${runId}/summary_partial`, {
-      credentials: "same-origin",
-      headers: {
-        Accept: "text/html",
-        "X-Requested-With": "XMLHttpRequest",
-      },
-      signal,
-    });
-    if (!response.ok) return null;
-    const html = await response.text();
-    if (signal.aborted) return null;
-    const pattern = new RegExp(
-      `href="/${escapeRegExp(owner)}/${escapeRegExp(repo)}/pull/(\\d+)(?:["#/?])`,
-      "i",
-    );
-    return html.match(pattern)?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function extractWorkflowLink(root: ParentNode): SidebarLink | null {
-  const anchor = root.querySelector<HTMLAnchorElement>(
-    '.PageHeader-parentLink a[href*="/actions/workflows/"]',
-  );
-  const href = anchor?.getAttribute("href");
-  if (!anchor || !href) return null;
-  const label =
-    anchor.querySelector(".PageHeader-parentLink-label")?.textContent?.trim()
-    || anchor.textContent?.trim()
-    || "Workflow";
-  return { href, label, iconSvg: WORKFLOW_ICON_SVG };
-}
-
-async function fetchWorkflowLink(
-  owner: string,
-  repo: string,
-  runId: string,
-  signal: AbortSignal,
-): Promise<SidebarLink | null> {
-  try {
-    const response = await fetch(`/${owner}/${repo}/actions/runs/${runId}/header_partial`, {
-      credentials: "same-origin",
-      headers: {
-        Accept: "text/html",
-        "X-Requested-With": "XMLHttpRequest",
-      },
-      signal,
-    });
-    if (!response.ok) return null;
-    const html = await response.text();
-    if (signal.aborted) return null;
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    return extractWorkflowLink(doc);
-  } catch {
-    return null;
-  }
-}
-
-function createSidebarLinkItem(link: SidebarLink): HTMLLIElement {
-  const item = document.createElement("li");
-  const anchor = document.createElement("a");
-  anchor.className = "gha-sidebar-link";
-  anchor.href = link.href;
-
-  const icon = document.createElement("span");
-  icon.className = "gha-sidebar-link-icon";
-  icon.innerHTML = link.iconSvg;
-
-  const label = document.createElement("span");
-  label.className = "gha-sidebar-link-label";
-  label.textContent = link.label;
-
-  anchor.append(icon, label);
-  item.append(anchor);
-  return item;
-}
-
-function mountSidebarLinks(): () => void {
-  const controller = new AbortController();
-  const section = document.createElement("li");
-  section.className = "gha-sidebar-links";
-
-  const heading = document.createElement("div");
-  heading.className = "gha-sidebar-links-heading";
-  heading.textContent = "Links";
-
-  const list = document.createElement("ul");
-  list.className = "gha-sidebar-links-list";
-  section.append(heading, list);
-
-  const match = location.pathname.match(JOB_PATH);
-  const owner = match?.[1] ?? null;
-  const repo = match?.[2] ?? null;
-  const runId = match?.[3] ?? null;
-
-  let prNumber = owner && repo ? findInlinePullRequestNumber(owner, repo) : null;
-  let workflowLink = extractWorkflowLink(document);
-  let hasLinks = false;
-
-  const updateLinks = (): void => {
-    const links: SidebarLink[] = [];
-    if (owner && repo && prNumber) {
-      links.push({
-        href: `/${owner}/${repo}/pull/${prNumber}`,
-        label: `Pull request #${prNumber}`,
-        iconSvg: PR_ICON_SVG,
-      });
-    }
-    if (workflowLink) links.push(workflowLink);
-
-    list.replaceChildren(...links.map(createSidebarLinkItem));
-    hasLinks = links.length > 0;
-  };
+function mountSidebarSlot(): { container: HTMLLIElement; dispose: () => void } {
+  const container = document.createElement("li");
+  container.className = "gha-sidebar-links";
 
   const attach = (): void => {
-    if (controller.signal.aborted) return;
-    if (!hasLinks) {
-      section.remove();
-      return;
-    }
-
     const pane = document.querySelector<HTMLElement>(".PageLayout-pane");
     if (!pane) return;
 
-    // Locate the "Run details" group container inside GitHub's sidebar ActionList.
     const runDetailsAnchor = Array.from(pane.querySelectorAll<HTMLAnchorElement>("a[href]")).find(
       (anchor) => /\/(?:usage|workflow|lockfile)$/.test(anchor.pathname),
     );
     const runDetailsGroup = runDetailsAnchor?.closest("ul")?.parentElement;
     const outerList = runDetailsGroup?.parentElement;
     if (runDetailsGroup && outerList) {
-      if (section.parentElement !== outerList || section.nextElementSibling !== runDetailsGroup) {
-        outerList.insertBefore(section, runDetailsGroup);
+      if (container.parentElement !== outerList || container.nextElementSibling !== runDetailsGroup) {
+        outerList.insertBefore(container, runDetailsGroup);
       }
     }
   };
@@ -335,31 +177,14 @@ function mountSidebarLinks(): () => void {
   const pane = document.querySelector(".PageLayout-pane");
   const observer = new MutationObserver(attach);
   if (pane) observer.observe(pane, { childList: true, subtree: true });
-  updateLinks();
   attach();
 
-  if (owner && repo && runId && !prNumber) {
-    void fetchPullRequestNumber(owner, repo, runId, controller.signal).then((found) => {
-      if (!found || controller.signal.aborted) return;
-      prNumber = found;
-      updateLinks();
-      attach();
-    });
-  }
-
-  if (owner && repo && runId && !workflowLink) {
-    void fetchWorkflowLink(owner, repo, runId, controller.signal).then((found) => {
-      if (!found || controller.signal.aborted) return;
-      workflowLink = found;
-      updateLinks();
-      attach();
-    });
-  }
-
-  return () => {
-    controller.abort();
-    observer.disconnect();
-    section.remove();
+  return {
+    container,
+    dispose: () => {
+      observer.disconnect();
+      container.remove();
+    },
   };
 }
 
@@ -396,13 +221,14 @@ export function mountJobLogApp(
 
   const disposeStickyHeaders = keepHeadersSticky(host);
   const headerActions = mountHeaderActions();
-  const disposeSidebarLinks = mountSidebarLinks();
+  const sidebarSlot = mountSidebarSlot();
   const root = createRoot(mountPoint);
   root.render(
     <JobLogApp
       stepsUrl={stepsUrl}
       liveStream={liveStream}
       actions={headerActions.container}
+      sidebar={sidebarSlot.container}
       host={host}
       onInitialLogsReady={removeScrollRestorationFloor}
     />,
@@ -415,7 +241,7 @@ export function mountJobLogApp(
     liveStream?.close();
     removeScrollRestorationFloor();
     observer.disconnect();
-    disposeSidebarLinks();
+    sidebarSlot.dispose();
     headerActions.dispose();
     disposeStickyHeaders();
     root.unmount();
