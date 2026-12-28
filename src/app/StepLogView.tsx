@@ -134,6 +134,7 @@ export function StepLogView({
   const section = useRef<HTMLElement>(null);
   const lastHandledJumpSeq = useRef(0);
   const lastScrollY = useRef(window.scrollY);
+  const syncFollow = useRef<(() => void) | null>(null);
   const live = isLiveStep(step);
 
   useLayoutEffect(() => {
@@ -146,6 +147,7 @@ export function StepLogView({
         setState({ status: "error", message: event.message });
         return;
       }
+      syncFollow.current?.();
       setState({
         status: "ready",
         complete: event.complete,
@@ -165,13 +167,12 @@ export function StepLogView({
     }
   }, [collapsed, following, isActiveLiveStep]);
 
-  // Track active live step: pin bottom edge while following, cancel immediately on
-  // any upward scroll, and re-engage automatically when scrolling back to the bottom edge.
+  // Track active live step: pin bottom edge synchronously before paint while following,
+  // cancel immediately on any upward scroll, and re-engage when scrolling back to the bottom edge.
   useLayoutEffect(() => {
     const target = section.current;
     if (!isActiveLiveStep || !live || collapsed || !target) return undefined;
 
-    let frame = 0;
     let jumpPending = followJumpSeq !== lastHandledJumpSeq.current;
     lastHandledJumpSeq.current = followJumpSeq;
     lastScrollY.current = window.scrollY;
@@ -188,30 +189,27 @@ export function StepLogView({
       }
     };
 
-    const scheduleFollow = (): void => {
-      if (!following || frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        const shouldJump = jumpPending;
-        jumpPending = false;
-        scrollToFollowTarget(shouldJump);
-      });
+    const followNow = (): void => {
+      if (!following) return;
+      const shouldJump = jumpPending;
+      jumpPending = false;
+      scrollToFollowTarget(shouldJump);
     };
 
-    const cancelFollow = (): void => {
-      if (frame) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-      }
-      onStopFollowing();
-    };
+    syncFollow.current = following ? followNow : null;
 
     const handleWheel = (event: WheelEvent): void => {
-      if (following && event.deltaY < 0) cancelFollow();
+      if (following && event.deltaY < 0) {
+        syncFollow.current = null;
+        onStopFollowing();
+      }
     };
 
     const handleKeydown = (event: KeyboardEvent): void => {
-      if (following && isUpwardScrollKey(event)) cancelFollow();
+      if (following && isUpwardScrollKey(event)) {
+        syncFollow.current = null;
+        onStopFollowing();
+      }
     };
 
     const handleScroll = (): void => {
@@ -221,7 +219,10 @@ export function StepLogView({
       if (deltaY === 0) return;
 
       if (following) {
-        if (deltaY < 0) cancelFollow();
+        if (deltaY < 0) {
+          syncFollow.current = null;
+          onStopFollowing();
+        }
         return;
       }
 
@@ -237,25 +238,25 @@ export function StepLogView({
       }
     };
 
-    const observer = new ResizeObserver(scheduleFollow);
+    const observer = new ResizeObserver(followNow);
     if (following) {
       observer.observe(target);
       if (target.parentElement) observer.observe(target.parentElement);
-      scheduleFollow();
+      followNow();
     }
 
     window.addEventListener("wheel", handleWheel, { passive: true });
     window.addEventListener("keydown", handleKeydown);
     window.addEventListener("scroll", handleScroll, { passive: true });
-    window.addEventListener("resize", scheduleFollow);
+    window.addEventListener("resize", followNow);
 
     return () => {
+      syncFollow.current = null;
       observer.disconnect();
       window.removeEventListener("wheel", handleWheel);
       window.removeEventListener("keydown", handleKeydown);
       window.removeEventListener("scroll", handleScroll);
-      window.removeEventListener("resize", scheduleFollow);
-      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("resize", followNow);
     };
   }, [collapsed, followJumpSeq, following, isActiveLiveStep, live, onFollow, onStopFollowing]);
 
