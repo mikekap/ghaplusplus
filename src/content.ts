@@ -1,5 +1,6 @@
 import {
   AliveClient,
+  isAllowedAliveSocketUrl,
   parseAliveTopic,
   type AliveTopic,
   type LiveLogStream,
@@ -8,6 +9,7 @@ import { mountJobLogApp, prepareScrollRestoration } from "./app/index";
 import { getViewerEnabled, onViewerEnabledChanged } from "./shared/settings";
 
 const JOB_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/\d+\/?$/;
+const STEPS_URL_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/jobs\/\d+\/steps\/?$/;
 const ACTIONS_RESULTS_STEP_LOG = 0;
 const ACTIONS_RESULTS_STEPS_CHANGED = 1;
 let disposeActiveJobLog: (() => void) | null = null;
@@ -79,7 +81,19 @@ function createJobLiveStream(stepsElement: HTMLElement): LiveLogStream | null {
   const socketLink = document.head?.querySelector<HTMLLinkElement>('link[rel="shared-web-socket"]');
   const socketUrl = socketLink?.href;
   const refreshUrl = socketLink?.getAttribute("data-refresh-url");
-  if (!socketUrl || !/^wss?:\/\//i.test(socketUrl) || !refreshUrl) return null;
+  if (!socketUrl || !isAllowedAliveSocketUrl(socketUrl) || !refreshUrl) return null;
+  let parsedRefresh: URL;
+  try {
+    parsedRefresh = new URL(refreshUrl, location.origin);
+  } catch {
+    return null;
+  }
+  if (
+    parsedRefresh.origin !== location.origin
+    || (!parsedRefresh.pathname.startsWith("/_sockets") && !parsedRefresh.pathname.startsWith("/_alive"))
+  ) {
+    return null;
+  }
 
   const topics = (stepsElement.getAttribute("data-channel") ?? "")
     .trim()
@@ -151,6 +165,10 @@ async function mountLogForPage(expectedUrl: string, generation: number): Promise
   ]);
   const stepsUrl = stepsElement?.getAttribute("data-job-steps-url");
   if (!stepsElement || !stepsUrl) throw new Error("Unable to find GitHub Actions steps URL");
+  const parsedStepsUrl = new URL(stepsUrl, location.origin);
+  if (parsedStepsUrl.origin !== location.origin || !STEPS_URL_PATH.test(parsedStepsUrl.pathname)) {
+    throw new Error("Invalid GitHub Actions steps URL");
+  }
   if (!logContainer) throw new Error("Unable to find GitHub Actions log container");
   if (generation !== navigationGeneration || currentNavigationHref() !== expectedUrl) return;
 

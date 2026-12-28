@@ -27,17 +27,34 @@ function findInlinePullRequestNumber(owner: string, repo: string): string | null
   return existingLink?.getAttribute("href")?.match(/\/pull\/(\d+)\b/)?.[1] ?? null;
 }
 
-function extractWorkflowLink(root: ParentNode): WorkflowLink | null {
+function extractWorkflowLink(
+  root: ParentNode,
+  owner: string,
+  repo: string,
+): WorkflowLink | null {
   const anchor = root.querySelector<HTMLAnchorElement>(
     '.PageHeader-parentLink a[href*="/actions/workflows/"]',
   );
-  const href = anchor?.getAttribute("href");
-  if (!anchor || !href) return null;
+  const rawHref = anchor?.getAttribute("href");
+  if (!anchor || !rawHref) return null;
+  let url: URL;
+  try {
+    url = new URL(rawHref, location.origin);
+  } catch {
+    return null;
+  }
+  const workflowPrefix = `/${owner}/${repo}/actions/workflows/`;
+  if (
+    url.origin !== location.origin
+    || !url.pathname.toLowerCase().startsWith(workflowPrefix.toLowerCase())
+  ) {
+    return null;
+  }
   const label =
     anchor.querySelector(".PageHeader-parentLink-label")?.textContent?.trim()
     || anchor.textContent?.trim()
     || "Workflow";
-  return { href, label };
+  return { href: url.pathname, label };
 }
 
 async function fetchHtmlPartial(url: string, signal: AbortSignal): Promise<string | null> {
@@ -84,7 +101,7 @@ export function SidebarLinks({ container }: { container: HTMLElement }) {
     owner && repo ? findInlinePullRequestNumber(owner, repo) : null,
   );
   const [workflowLink, setWorkflowLink] = useState<WorkflowLink | null>(() =>
-    extractWorkflowLink(document),
+    owner && repo ? extractWorkflowLink(document, owner, repo) : null,
   );
 
   useEffect(() => {
@@ -113,7 +130,7 @@ export function SidebarLinks({ container }: { container: HTMLElement }) {
       ).then((html) => {
         if (!html) return;
         const doc = new DOMParser().parseFromString(html, "text/html");
-        const found = extractWorkflowLink(doc);
+        const found = extractWorkflowLink(doc, owner, repo);
         if (found) setWorkflowLink(found);
       });
     }

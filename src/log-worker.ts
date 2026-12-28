@@ -43,20 +43,30 @@ function changedChunks(previous: RenderedChunk[], next: RenderedChunk[]): Render
   };
 }
 
+const GITHUB_ORIGIN = "https://github.com";
+const STEPS_URL_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/jobs\/\d+\/steps\/?$/;
+
 function resolveSource(step: GitHubJobStep, stepsUrl: string): { url: string; backscroll: boolean } {
+  const parsedStepsUrl = new URL(stepsUrl);
+  if (parsedStepsUrl.origin !== GITHUB_ORIGIN || !STEPS_URL_PATH.test(parsedStepsUrl.pathname)) {
+    throw new Error("Invalid GitHub Actions steps URL");
+  }
   if (["queued", "requested", "pending", "waiting", "in_progress"].includes(step.status ?? "")) {
     if (!step.id) throw new Error("Live log step has no ID");
-    const url = new URL(stepsUrl);
-    if (!/\/actions\/runs\/\d+\/jobs\/\d+\/steps\/?$/.test(url.pathname)) {
-      throw new Error("Unable to determine the running log endpoint from the steps URL");
-    }
-    url.pathname = `${url.pathname.replace(/\/$/, "")}/${encodeURIComponent(step.id)}/backscroll`;
-    url.search = "";
-    url.hash = "";
-    return { url: url.href, backscroll: true };
+    parsedStepsUrl.pathname = `${parsedStepsUrl.pathname.replace(/\/$/, "")}/${encodeURIComponent(step.id)}/backscroll`;
+    parsedStepsUrl.search = "";
+    parsedStepsUrl.hash = "";
+    return { url: parsedStepsUrl.href, backscroll: true };
   }
   if (!step.log_url) throw new Error("Completed log step has no log URL");
-  return { url: new URL(step.log_url, new URL("/", stepsUrl)).href, backscroll: false };
+  const logUrl = new URL(step.log_url, GITHUB_ORIGIN);
+  const isGitHubLog = logUrl.origin === GITHUB_ORIGIN && /\/logs\/\d+\/?$/.test(logUrl.pathname);
+  const isAzureBlob =
+    logUrl.protocol === "https:" && logUrl.hostname.endsWith(".blob.core.windows.net");
+  if (!isGitHubLog && !isAzureBlob) {
+    throw new Error("Disallowed log source URL");
+  }
+  return { url: logUrl.href, backscroll: false };
 }
 
 function initializeSource(step: GitHubJobStep, stepsUrl: string): void {
