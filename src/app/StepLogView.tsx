@@ -216,9 +216,7 @@ export function StepLogView({
       if (deltaY === 0) return;
 
       if (following) {
-        const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-        // Ignore macOS bottom rubber-band overscroll returning to maxScrollY.
-        if (deltaY < 0 && currentY < maxScrollY - 2) stopFollowing();
+        if (deltaY < 0) stopFollowing();
         return;
       }
 
@@ -237,8 +235,7 @@ export function StepLogView({
     if (following) {
       observer.observe(target);
       if (target.parentElement) observer.observe(target.parentElement);
-      const bottom = target.getBoundingClientRect().bottom;
-      if (bottom < 0 || bottom > window.innerHeight) scrollToBottom(true);
+      scrollToBottom(true);
     }
 
     window.addEventListener("wheel", handleWheel, { passive: true });
