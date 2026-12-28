@@ -1,6 +1,6 @@
 # GHA++
 
-A Chrome extension to make Github actions better in the browser!
+A Chrome extension to make Github actions easier to use in the browser!
 
 ## Features
 
