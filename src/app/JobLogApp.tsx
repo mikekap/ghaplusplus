@@ -195,34 +195,35 @@ export function JobLogApp({
     };
   }, [host, liveStream, stepsUrl]);
 
-  let body: ReactNode;
+  let status: ReactNode = null;
+  let body: ReactNode = null;
   if (state.status === "loading") {
-    body = <div className="gha-muted">Loading GitHub Actions log data…</div>;
+    status = <span className="gha-muted">Loading GitHub Actions log data…</span>;
   } else if (state.status === "error") {
     body = <div className="gha-error">{state.message}</div>;
   } else {
+    status = (
+      <span className="gha-muted">
+        Loaded {state.steps.length} step{state.steps.length === 1 ? "" : "s"}.
+      </span>
+    );
     body = (
-      <>
-        <div className="gha-muted">
-          Loaded {state.steps.length} step{state.steps.length === 1 ? "" : "s"}.
-        </div>
-        <div className="gha-steps">
-          {state.steps.map((step, index) => {
-            const key = stepKey(step, index);
-            return (
-              <StepLogView
-                key={key}
-                step={step}
-                index={index}
-                isActiveLiveStep={key === activeLiveStepKey}
-                following={following && key === activeLiveStepKey}
-                onFollow={handleFollow}
-                onStopFollowing={handleStopFollowing}
-              />
-            );
-          })}
-        </div>
-      </>
+      <div className="gha-steps">
+        {state.steps.map((step, index) => {
+          const key = stepKey(step, index);
+          return (
+            <StepLogView
+              key={key}
+              step={step}
+              index={index}
+              isActiveLiveStep={key === activeLiveStepKey}
+              following={following && key === activeLiveStepKey}
+              onFollow={handleFollow}
+              onStopFollowing={handleStopFollowing}
+            />
+          );
+        })}
+      </div>
     );
   }
 
@@ -270,7 +271,10 @@ export function JobLogApp({
     <>
       {actionsPortal}
       <div className="gha-root">
-        <div className="gha-title">GHA++</div>
+        <div className="gha-summary">
+          <span className="gha-title">GHA++</span>
+          {status}
+        </div>
         {body}
       </div>
     </>

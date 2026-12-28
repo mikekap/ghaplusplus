@@ -6,8 +6,8 @@ const WORKER_HOST_ORIGIN = new URL(WORKER_HOST_URL).origin;
 const DEFAULT_WRAP_COLUMNS = 120;
 const MIN_WRAP_COLUMNS = 40;
 const GUTTER_COLUMNS = 12;
-const TIMESTAMP_COLUMNS = 25;
-const HORIZONTAL_PADDING_PX = 24;
+const TIMESTAMP_COLUMNS = 28;
+const HORIZONTAL_PADDING_PX = 4;
 
 /** The message-port handle for one worker LogView. */
 export class WorkerLogViewClient {
