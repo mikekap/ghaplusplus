@@ -30,7 +30,7 @@ function keepHeadersSticky(host: HTMLElement): () => void {
   const style = document.createElement("style");
   style.textContent = [
     ".PageLayout-header { position: sticky !important; top: 0 !important; z-index: 25 !important; background-color: var(--bgColor-default, #0d1117) !important; border-bottom: 1px solid var(--borderColor-muted, #21262d) !important; }",
-    ".PageLayout-header .PageHeader-actions { display: flex !important; align-items: center !important; gap: 8px !important; }",
+    ".PageLayout-header .PageHeader-actions { display: flex !important; align-items: flex-start !important; gap: 8px !important; }",
     ".PageLayout-header .PageHeader-contextBar { position: relative !important; }",
     ".PageLayout-header .PageHeader-contextBar[data-gha-scrolled] .PageHeader-parentLink { visibility: hidden !important; pointer-events: none !important; }",
     ".gha-plusplus-scroll-top { align-items: center; appearance: none; background: transparent; border: 0; border-radius: 0 0 6px 6px; bottom: 4px; color: var(--fgColor-muted, #8b949e); cursor: pointer; display: flex; font: 12px/1 -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; justify-content: center; left: 0; opacity: 0; padding: 0 8px; pointer-events: none; position: absolute; right: 0; top: -16px; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease; }",
