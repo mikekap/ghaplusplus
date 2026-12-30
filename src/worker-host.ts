@@ -1,14 +1,14 @@
 const WORKER_URL = new URL("dist/log-worker.js", location.href);
 const workers = new Map<string, Worker>();
 
-// Pre-warm one worker on iframe load so WASM compiles while the GitHub page HTML streams in.
-let standbyWorker: Worker | null = new Worker(WORKER_URL, { type: "module" });
+// Keep one pre-warmed standby worker ready so WASM is already compiled for the next step or job.
+let standbyWorker = new Worker(WORKER_URL, { type: "module" });
 
 function acquireWorker(sourceId: string): Worker {
   const existing = workers.get(sourceId);
   if (existing) return existing;
-  const worker = standbyWorker ?? new Worker(WORKER_URL, { type: "module" });
-  standbyWorker = null;
+  const worker = standbyWorker;
+  standbyWorker = new Worker(WORKER_URL, { type: "module" });
   workers.set(sourceId, worker);
   return worker;
 }
