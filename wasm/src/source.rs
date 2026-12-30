@@ -719,7 +719,10 @@ async fn send_log_range(
     range_value: &str,
     include_credentials: bool,
 ) -> Result<(ContentRange, Option<reqwest::Response>, String), FetchRangeError> {
-    let mut request = client.get(log_url).header(RANGE, range_value);
+    let mut request = client
+        .get(log_url)
+        .header(RANGE, range_value)
+        .fetch_cache_no_store();
     if include_credentials {
         request = request.fetch_credentials_include();
     }
