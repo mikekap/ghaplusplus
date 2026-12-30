@@ -27,27 +27,8 @@ function handleMessage(event: MessageEvent<WorkerHostMessage>): void {
     return;
   }
 
-  const worker = acquireWorker(data.sourceId);
-  if (data.type === "initialize-source") {
-    worker.postMessage({
-      type: "initialize-source",
-      step: data.step,
-      stepsUrl: data.stepsUrl,
-    } satisfies InitializeLogSourceMessage);
-  } else if (data.type === "create-view") {
-    worker.postMessage(
-      {
-        type: "create-view",
-        wrapColumns: data.wrapColumns,
-      } satisfies CreateLogViewMessage,
-      [...event.ports],
-    );
-  } else if (data.type === "append-live") {
-    worker.postMessage({
-      type: "append-live",
-      event: data.event,
-    } satisfies AppendLiveLogMessage);
-  }
+  const { sourceId, ...message } = data;
+  acquireWorker(sourceId).postMessage(message, [...event.ports]);
 }
 
 window.addEventListener("message", handleMessage);

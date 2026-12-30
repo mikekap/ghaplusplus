@@ -206,7 +206,7 @@ function releaseBrowserFind(): () => void {
   return () => window.removeEventListener("keydown", handleKeydown, true);
 }
 
-export function prepareScrollRestoration(): void {
+export function prepareJobPage(): void {
   if (JOB_PATH.test(location.pathname)) {
     prewarmWorkerHost();
     if (document.readyState !== "complete") {

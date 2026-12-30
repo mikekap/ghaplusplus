@@ -5,7 +5,7 @@ import {
   type AliveTopic,
   type LiveLogStream,
 } from "./app/alive-client";
-import { mountJobLogApp, prepareScrollRestoration } from "./app/index";
+import { mountJobLogApp, prepareJobPage } from "./app/index";
 import { getViewerEnabled, onViewerEnabledChanged } from "./shared/settings";
 
 const JOB_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/\d+\/?$/;
@@ -215,7 +215,7 @@ async function handleNavigation(url: URL): Promise<void> {
 
 void getViewerEnabled().then((isEnabled) => {
   if (!isEnabled) return;
-  prepareScrollRestoration();
+  prepareJobPage();
   onNavigation(handleNavigation);
 });
 onViewerEnabledChanged(() => {

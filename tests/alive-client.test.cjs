@@ -28,8 +28,8 @@ const stubAppPlugin = {
     }));
     build.onLoad({ filter: /.*/, namespace: "stub-app" }, () => ({
       contents: `
-        export function prepareScrollRestoration() {
-          return globalThis.GHAPlusPlusReactApp.prepareScrollRestoration();
+        export function prepareJobPage() {
+          return globalThis.GHAPlusPlusReactApp.prepareJobPage();
         }
         export function mountJobLogApp(logContainer, stepsUrl, liveStream) {
           globalThis.GHAPlusPlusReactApp.mount(logContainer, stepsUrl, liveStream);
@@ -394,7 +394,7 @@ test("content script subscribes directly on steps element, routes events, and sk
         },
       },
       GHAPlusPlusReactApp: {
-        prepareScrollRestoration() {
+        prepareJobPage() {
           prepared += 1;
         },
         mount(logContainer, stepsUrl, liveStream) {

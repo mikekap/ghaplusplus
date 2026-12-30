@@ -60,11 +60,7 @@ interface DisposeLogSourceMessage {
 
 type LogWorkerMessage = InitializeLogSourceMessage | CreateLogViewMessage | AppendLiveLogMessage;
 
-type WorkerHostMessage =
-  | (InitializeLogSourceMessage & { sourceId: string })
-  | (CreateLogViewMessage & { sourceId: string })
-  | (AppendLiveLogMessage & { sourceId: string })
-  | (DisposeLogSourceMessage & { sourceId: string });
+type WorkerHostMessage = (LogWorkerMessage | DisposeLogSourceMessage) & { sourceId: string };
 
 type LogViewCommand =
   | { type: "load" }
