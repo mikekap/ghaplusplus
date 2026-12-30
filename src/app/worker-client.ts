@@ -110,8 +110,52 @@ export class WorkerLogViewClient {
   }
 }
 
+let sharedHostReady: Promise<Window> | null = null;
+let nextSourceId = 0;
+
+function ensureWorkerHost(): Promise<Window> {
+  if (sharedHostReady) return sharedHostReady;
+  const host = document.createElement("iframe");
+  host.hidden = true;
+  host.src = WORKER_HOST_URL;
+  sharedHostReady = new Promise<Window>((resolve, reject) => {
+    const cleanup = (): void => {
+      host.removeEventListener("load", handleLoad);
+      host.removeEventListener("error", handleError);
+    };
+    const handleLoad = (): void => {
+      cleanup();
+      const hostWindow = host.contentWindow;
+      if (hostWindow) {
+        resolve(hostWindow);
+      } else {
+        sharedHostReady = null;
+        host.remove();
+        reject(new Error("Log source host has no content window"));
+      }
+    };
+    const handleError = (): void => {
+      cleanup();
+      sharedHostReady = null;
+      host.remove();
+      reject(new Error("Unable to load the log source host"));
+    };
+    host.addEventListener("load", handleLoad);
+    host.addEventListener("error", handleError);
+  });
+  document.documentElement.append(host);
+  void sharedHostReady.catch(() => {});
+  return sharedHostReady;
+}
+
+/** Pre-warms the shared worker-host iframe and one standby WASM worker at document_start. */
+export function prewarmWorkerHost(): void {
+  void ensureWorkerHost();
+}
+
 /** An extension worker that owns one shared fetched log source. */
 export class LogSourceClient {
+  private readonly sourceId = `source-${++nextSourceId}`;
   private readonly hostReady: Promise<Window>;
 
   constructor(
@@ -120,71 +164,57 @@ export class LogSourceClient {
     private readonly liveStream: LiveLogStream | null,
     private readonly signal: AbortSignal,
   ) {
-    this.hostReady = this.createHost();
+    this.hostReady = this.initialize();
     void this.hostReady.catch(() => {});
   }
 
-  private createHost(): Promise<Window> {
-    const { signal } = this;
-    const host = document.createElement("iframe");
-    host.hidden = true;
-    host.src = WORKER_HOST_URL;
-    const ready = new Promise<Window>((resolve, reject) => {
-      const cleanupLoad = (): void => {
-        host.removeEventListener("load", handleLoad);
-        host.removeEventListener("error", handleError);
-      };
-      const handleLoad = (): void => {
-        cleanupLoad();
-        const hostWindow = host.contentWindow;
-        if (hostWindow) {
+  private async initialize(): Promise<Window> {
+    const { signal, sourceId } = this;
+    const hostWindow = await ensureWorkerHost();
+    if (signal.aborted) throw signal.reason;
+
+    hostWindow.postMessage(
+      {
+        sourceId,
+        type: "initialize-source",
+        step: this.step,
+        stepsUrl: this.stepsUrl,
+      } satisfies WorkerHostMessage,
+      WORKER_HOST_ORIGIN,
+    );
+
+    if (this.liveStream && this.step.id) {
+      this.liveStream.subscribeStepLog(
+        this.step.id,
+        (event) => {
           hostWindow.postMessage(
             {
-              type: "initialize-source",
-              step: this.step,
-              stepsUrl: this.stepsUrl,
-            } satisfies InitializeLogSourceMessage,
+              sourceId,
+              type: "append-live",
+              event,
+            } satisfies WorkerHostMessage,
             WORKER_HOST_ORIGIN,
           );
-          if (this.liveStream && this.step.id) {
-            this.liveStream.subscribeStepLog(
-              this.step.id,
-              (event) => {
-                hostWindow.postMessage(
-                  {
-                    type: "append-live",
-                    event,
-                  } satisfies AppendLiveLogMessage,
-                  WORKER_HOST_ORIGIN,
-                );
-              },
-              signal,
-            );
-          }
-          resolve(hostWindow);
-        } else {
-          signal.removeEventListener("abort", handleAbort);
-          host.remove();
-          reject(new Error("Log source host has no content window"));
-        }
-      };
-      const handleError = (): void => {
-        cleanupLoad();
-        signal.removeEventListener("abort", handleAbort);
-        host.remove();
-        reject(new Error("Unable to load the log source host"));
-      };
-      const handleAbort = (): void => {
-        cleanupLoad();
-        host.remove();
-        reject(signal.reason);
-      };
-      host.addEventListener("load", handleLoad);
-      host.addEventListener("error", handleError);
-      signal.addEventListener("abort", handleAbort, { once: true });
-    });
-    document.documentElement.append(host);
-    return ready;
+        },
+        signal,
+      );
+    }
+
+    signal.addEventListener(
+      "abort",
+      () => {
+        hostWindow.postMessage(
+          {
+            sourceId,
+            type: "dispose-source",
+          } satisfies WorkerHostMessage,
+          WORKER_HOST_ORIGIN,
+        );
+      },
+      { once: true },
+    );
+
+    return hostWindow;
   }
 
   async createView(
@@ -195,11 +225,16 @@ export class LogSourceClient {
     const view = new WorkerLogViewClient(channel.port2, listener);
     try {
       const hostWindow = await this.hostReady;
+      if (this.signal.aborted) {
+        view.close();
+        throw this.signal.reason;
+      }
       hostWindow.postMessage(
         {
+          sourceId: this.sourceId,
           type: "create-view",
           wrapColumns,
-        } satisfies CreateLogViewMessage,
+        } satisfies WorkerHostMessage,
         WORKER_HOST_ORIGIN,
         [channel.port1],
       );

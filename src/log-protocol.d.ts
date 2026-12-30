@@ -54,7 +54,17 @@ interface AppendLiveLogMessage {
   event: GitHubLiveLogEvent;
 }
 
+interface DisposeLogSourceMessage {
+  type: "dispose-source";
+}
+
 type LogWorkerMessage = InitializeLogSourceMessage | CreateLogViewMessage | AppendLiveLogMessage;
+
+type WorkerHostMessage =
+  | (InitializeLogSourceMessage & { sourceId: string })
+  | (CreateLogViewMessage & { sourceId: string })
+  | (AppendLiveLogMessage & { sourceId: string })
+  | (DisposeLogSourceMessage & { sourceId: string });
 
 type LogViewCommand =
   | { type: "load" }

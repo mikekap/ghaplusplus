@@ -143,13 +143,13 @@ export function JobLogApp({
           rawLogsUrl = url.href;
         }
       }
-      const steps = rawSteps.map((step) => {
+      const ensureLogView = (step: JobStep): LogViewClient | undefined => {
         const key = step.id ?? step.log_url ?? `step-${step.number}`;
         const existingView = logViews.get(key);
-        if (existingView) return { ...step, logView: existingView };
+        if (existingView) return existingView;
         const live = isLiveStep(step);
         if ((!step.log_url && !(live && step.id)) || stepPresentation(step).kind === "skipped") {
-          return step;
+          return undefined;
         }
         const source = new LogSourceClient(
           step,
@@ -165,7 +165,15 @@ export function JobLogApp({
           host,
         );
         logViews.set(key, logView);
-        return { ...step, logView };
+        return logView;
+      };
+      // Initialize expanded steps first so they claim the pre-warmed standby worker.
+      rawSteps.forEach((step) => {
+        if (!isCollapsedByDefault(step)) ensureLogView(step);
+      });
+      const steps = rawSteps.map((step) => {
+        const logView = ensureLogView(step);
+        return logView ? { ...step, logView } : step;
       });
       prioritizer.start();
       setState({ status: "ready", steps, rawLogsUrl });
