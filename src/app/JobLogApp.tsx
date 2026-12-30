@@ -21,6 +21,7 @@ type JobLogState =
 
 export interface JobLogAppProps {
   stepsUrl: string;
+  initialSteps: GitHubJobStep[];
   liveStream: LiveLogStream | null;
   actions: HTMLElement;
   sidebar: HTMLElement;
@@ -34,6 +35,7 @@ function stepKey(step: JobStep, index: number): string {
 
 export function JobLogApp({
   stepsUrl,
+  initialSteps,
   liveStream,
   actions,
   sidebar,
@@ -127,13 +129,7 @@ export function JobLogApp({
     let refreshRequested = false;
     let loaded = false;
 
-    async function loadSteps(): Promise<void> {
-      const stepsRequest = await fetch(stepsUrl, {
-        headers: { Accept: "application/json" },
-        signal,
-      });
-      if (!stepsRequest.ok) throw new Error(`Steps request failed with HTTP ${stepsRequest.status}`);
-      const rawSteps = (await stepsRequest.json()) as JobStep[];
+    function applySteps(rawSteps: JobStep[]): void {
       if (signal.aborted) return;
       const stepLogUrl = rawSteps.find((step) => step.log_url)?.log_url;
       let rawLogsUrl: string | null = null;
@@ -176,6 +172,16 @@ export function JobLogApp({
       loaded = true;
     }
 
+    async function loadSteps(): Promise<void> {
+      const stepsRequest = await fetch(stepsUrl, {
+        headers: { Accept: "application/json" },
+        signal,
+      });
+      if (!stepsRequest.ok) throw new Error(`Steps request failed with HTTP ${stepsRequest.status}`);
+      const rawSteps = (await stepsRequest.json()) as JobStep[];
+      applySteps(rawSteps);
+    }
+
     async function refreshSteps(): Promise<void> {
       refreshRequested = true;
       if (refreshing) return;
@@ -202,12 +208,18 @@ export function JobLogApp({
     liveStream?.subscribeStepsChanged(() => {
       void refreshSteps();
     }, signal);
-    setState({ status: "loading" });
-    void refreshSteps();
+
+    if (initialSteps.length > 0) {
+      applySteps(initialSteps);
+      if (liveStream !== null) void refreshSteps();
+    } else {
+      setState({ status: "loading" });
+      void refreshSteps();
+    }
     return () => {
       controller.abort();
     };
-  }, [host, liveStream, stepsUrl]);
+  }, [host, initialSteps, liveStream, stepsUrl]);
 
   let body: ReactNode = null;
   if (state.status === "loading") {
