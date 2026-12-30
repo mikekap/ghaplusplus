@@ -8,6 +8,8 @@ const MIN_WRAP_COLUMNS = 40;
 const GUTTER_COLUMNS = 12;
 const TIMESTAMP_COLUMNS = 12;
 const HORIZONTAL_PADDING_PX = 4;
+const INITIAL_SYNC_CHUNKS = 2;
+const DEFERRED_CHUNKS_PER_FRAME = 16;
 
 /** The message-port handle for one worker LogView. */
 export class WorkerLogViewClient {
@@ -157,6 +159,7 @@ export function prewarmWorkerHost(): void {
 export class LogSourceClient {
   private readonly sourceId = `source-${++nextSourceId}`;
   private readonly hostReady: Promise<Window>;
+  readonly isLive: boolean;
 
   constructor(
     private readonly step: GitHubJobStep,
@@ -164,6 +167,7 @@ export class LogSourceClient {
     private readonly liveStream: LiveLogStream | null,
     private readonly signal: AbortSignal,
   ) {
+    this.isLive = liveStream !== null;
     this.hostReady = this.initialize();
     void this.hostReady.catch(() => {});
   }
@@ -246,6 +250,14 @@ export class LogSourceClient {
   }
 }
 
+function createChunkElement(chunk: RenderedChunk): HTMLDivElement {
+  const chunkElement = document.createElement("div");
+  chunkElement.className = "gha-log-chunk";
+  chunkElement.style.containIntrinsicBlockSize = `auto ${chunk.estimatedHeight}px`;
+  chunkElement.innerHTML = chunk.html;
+  return chunkElement;
+}
+
 function applyRenderSplice(
   element: HTMLElement,
   render: Extract<LogViewEvent, { type: "render" }>,
@@ -262,11 +274,7 @@ function applyRenderSplice(
     element.children.item(splice.index)?.remove();
   }
   splice.chunks.forEach((chunk) => {
-    const chunkElement = document.createElement("div");
-    chunkElement.className = "gha-log-chunk";
-    chunkElement.style.containIntrinsicSize = `auto ${chunk.estimatedHeight}px`;
-    chunkElement.innerHTML = chunk.html;
-    fragment.append(chunkElement);
+    fragment.append(createChunkElement(chunk));
   });
   element.insertBefore(fragment, element.children.item(splice.index));
   element.className = "gha-log";
@@ -457,6 +465,8 @@ export class LogViewClient {
   private rendered = false;
   private wrapColumns: number;
   private readonly task: ScheduledLogLoad;
+  private pendingChunks: RenderedChunk[] = [];
+  private pendingFrame = 0;
 
   constructor(
     private readonly source: LogSourceClient,
@@ -472,7 +482,14 @@ export class LogViewClient {
     }
     this.wrapColumns = group.columns;
     group.views.add(this);
-    signal.addEventListener("abort", () => group.views.delete(this), { once: true });
+    signal.addEventListener(
+      "abort",
+      () => {
+        group.views.delete(this);
+        this.cancelPendingChunks();
+      },
+      { once: true },
+    );
     bindGroupToggle(
       this.element,
       host.shadowRoot,
@@ -498,12 +515,48 @@ export class LogViewClient {
     this.prioritizer.promote(this.task);
   }
 
+  flushPendingChunks(): void {
+    if (this.pendingFrame) {
+      window.cancelAnimationFrame(this.pendingFrame);
+      this.pendingFrame = 0;
+    }
+    if (this.pendingChunks.length === 0) return;
+    const fragment = document.createDocumentFragment();
+    for (const chunk of this.pendingChunks) {
+      fragment.append(createChunkElement(chunk));
+    }
+    this.pendingChunks = [];
+    this.element.append(fragment);
+  }
+
   createFullscreenView(
     scroller: HTMLElement,
     onEvent: (event: LogViewEvent) => void,
   ): FullscreenLogView {
     return new FullscreenLogView(this.source, scroller, this.host, onEvent);
   }
+
+  private cancelPendingChunks(): void {
+    if (this.pendingFrame) {
+      window.cancelAnimationFrame(this.pendingFrame);
+      this.pendingFrame = 0;
+    }
+    this.pendingChunks = [];
+  }
+
+  private readonly drainPendingChunks = (): void => {
+    this.pendingFrame = 0;
+    if (this.signal.aborted || this.pendingChunks.length === 0) return;
+    const batch = this.pendingChunks.splice(0, DEFERRED_CHUNKS_PER_FRAME);
+    const fragment = document.createDocumentFragment();
+    for (const chunk of batch) {
+      fragment.append(createChunkElement(chunk));
+    }
+    this.element.append(fragment);
+    if (this.pendingChunks.length > 0) {
+      this.pendingFrame = window.requestAnimationFrame(this.drainPendingChunks);
+    }
+  };
 
   private async load(): Promise<void> {
     try {
@@ -522,7 +575,27 @@ export class LogViewClient {
       return;
     }
     try {
-      applyRenderSplice(this.element, event);
+      this.flushPendingChunks();
+      if (
+        !this.rendered
+        && !this.source.isLive
+        && event.splice.index === 0
+        && event.splice.deleteCount === 0
+        && event.splice.chunks.length > INITIAL_SYNC_CHUNKS
+      ) {
+        applyRenderSplice(this.element, {
+          ...event,
+          splice: {
+            index: 0,
+            deleteCount: 0,
+            chunks: event.splice.chunks.slice(0, INITIAL_SYNC_CHUNKS),
+          },
+        });
+        this.pendingChunks = event.splice.chunks.slice(INITIAL_SYNC_CHUNKS);
+        this.pendingFrame = window.requestAnimationFrame(this.drainPendingChunks);
+      } else {
+        applyRenderSplice(this.element, event);
+      }
       this.listener?.(event);
       this.rendered = true;
       if (event.wrapColumns !== this.wrapColumns) {

@@ -263,6 +263,7 @@ export function StepLogView({
   const handleScrollEnd = (event: MouseEvent<HTMLAnchorElement>): void => {
     event.preventDefault();
     onStopFollowing();
+    step.logView?.flushPendingChunks();
     section.current?.scrollIntoView({
       block: "end",
       inline: "nearest",
