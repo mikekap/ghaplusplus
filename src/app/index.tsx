@@ -2,7 +2,7 @@ import { createRoot } from "react-dom/client";
 import type { LiveLogStream } from "./alive-client";
 import { JobLogApp } from "./JobLogApp";
 import appStyles from "./styles.css";
-import { LogViewClient } from "./worker-client";
+import { LogViewClient, prewarmWorkerHost } from "./worker-client";
 
 const JOB_PATH = /^\/([^/]+)\/([^/]+)\/actions\/runs\/(\d+)\/job\/\d+\/?$/;
 const SCROLL_RESTORATION_MIN_HEIGHT = "10000000px";
@@ -206,9 +206,12 @@ function releaseBrowserFind(): () => void {
   return () => window.removeEventListener("keydown", handleKeydown, true);
 }
 
-export function prepareScrollRestoration(): void {
-  if (JOB_PATH.test(location.pathname) && document.readyState !== "complete") {
-    pendingScrollRestorationFloor = createScrollRestorationFloor();
+export function prepareJobPage(): void {
+  if (JOB_PATH.test(location.pathname)) {
+    prewarmWorkerHost();
+    if (document.readyState !== "complete") {
+      pendingScrollRestorationFloor = createScrollRestorationFloor();
+    }
   }
 }
 

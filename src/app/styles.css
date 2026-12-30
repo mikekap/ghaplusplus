@@ -23,7 +23,7 @@
 @media (prefers-reduced-motion: reduce) { .gha-step--in-progress .gha-step-icon { animation: none; } }
 .gha-step-duration { color: var(--fgColor-muted, #8b949e); font-weight: 400; margin-left: 8px; white-space: nowrap; }
 .gha-log { background: var(--bgColor-default, #0d1117); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 6px 0; }
-.gha-log-chunk { content-visibility: auto; }
+.gha-log-chunk:not(:nth-last-child(-n+2)) { content-visibility: auto; }
 .gha-log-line { display: grid; grid-template-columns: 10ch minmax(0, 1fr); min-height: 18px; }
 .gha-log-line::before { border-right: 1px solid var(--borderColor-muted, #21262d); box-sizing: border-box; color: var(--fgColor-muted, #8b949e); content: attr(data-offset); overflow: hidden; padding: 0 10px; text-align: right; text-overflow: ellipsis; user-select: none; white-space: nowrap; }
 .gha-log-timestamp { border-right: 1px solid var(--borderColor-muted, #21262d); box-sizing: border-box; color: var(--fgColor-muted, #8b949e); display: none; overflow: hidden; padding: 0 10px; text-align: right; text-overflow: ellipsis; user-select: none; white-space: nowrap; }

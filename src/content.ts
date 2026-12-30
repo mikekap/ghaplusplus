@@ -5,7 +5,7 @@ import {
   type AliveTopic,
   type LiveLogStream,
 } from "./app/alive-client";
-import { mountJobLogApp, prepareScrollRestoration } from "./app/index";
+import { mountJobLogApp, prepareJobPage } from "./app/index";
 import { getViewerEnabled, onViewerEnabledChanged } from "./shared/settings";
 
 const JOB_PATH = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/\d+\/?$/;
@@ -43,6 +43,37 @@ function waitForElement<T extends Element>(selector: string, timeoutMs = 5000): 
   });
 }
 
+function hasFollowingSibling(element: Element): boolean {
+  for (
+    let node: Element | null = element;
+    node && node !== document.body && node !== document.documentElement;
+    node = node.parentElement
+  ) {
+    if (node.nextElementSibling) return true;
+  }
+  return false;
+}
+
+function waitForSubtreeParsed(element: Element): Promise<void> {
+  if (document.readyState !== "loading" || hasFollowingSibling(element)) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      observer.disconnect();
+      document.removeEventListener("DOMContentLoaded", finish);
+      resolve();
+    };
+    const observer = new MutationObserver(() => {
+      if (document.readyState !== "loading" || hasFollowingSibling(element)) {
+        finish();
+      }
+    });
+    document.addEventListener("DOMContentLoaded", finish, { once: true });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+}
+
 function onNavigation(callback: NavigationCallback): void {
   let deliveredUrl: string | null = null;
   let scheduled = false;
@@ -59,11 +90,7 @@ function onNavigation(callback: NavigationCallback): void {
   const schedule = (): void => {
     if (scheduled || currentNavigationHref() === deliveredUrl) return;
     scheduled = true;
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", deliver, { once: true });
-    } else {
-      requestAnimationFrame(deliver);
-    }
+    requestAnimationFrame(deliver);
   };
 
   const eventNames = ["turbo:load", "turbo:render", "pjax:end", "popstate"];
@@ -170,6 +197,7 @@ async function mountLogForPage(expectedUrl: string, generation: number): Promise
     throw new Error("Invalid GitHub Actions steps URL");
   }
   if (!logContainer) throw new Error("Unable to find GitHub Actions log container");
+  await waitForSubtreeParsed(logContainer);
   if (generation !== navigationGeneration || currentNavigationHref() !== expectedUrl) return;
 
   // Subscribe to the steps element's live channels before mounting starts fetches.
@@ -187,7 +215,7 @@ async function handleNavigation(url: URL): Promise<void> {
 
 void getViewerEnabled().then((isEnabled) => {
   if (!isEnabled) return;
-  prepareScrollRestoration();
+  prepareJobPage();
   onNavigation(handleNavigation);
 });
 onViewerEnabledChanged(() => {

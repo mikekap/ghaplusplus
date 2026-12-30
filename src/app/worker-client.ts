@@ -5,9 +5,11 @@ const WORKER_HOST_URL = chrome.runtime.getURL("worker-host.html");
 const WORKER_HOST_ORIGIN = new URL(WORKER_HOST_URL).origin;
 const DEFAULT_WRAP_COLUMNS = 120;
 const MIN_WRAP_COLUMNS = 40;
-const GUTTER_COLUMNS = 12;
+const GUTTER_COLUMNS = 10;
 const TIMESTAMP_COLUMNS = 12;
-const HORIZONTAL_PADDING_PX = 4;
+const HORIZONTAL_PADDING_PX = 22;
+const INITIAL_SYNC_CHUNKS = 2;
+const DEFERRED_CHUNKS_PER_FRAME = 16;
 
 /** The message-port handle for one worker LogView. */
 export class WorkerLogViewClient {
@@ -110,9 +112,54 @@ export class WorkerLogViewClient {
   }
 }
 
+let sharedHostReady: Promise<Window> | null = null;
+let nextSourceId = 0;
+
+function ensureWorkerHost(): Promise<Window> {
+  if (sharedHostReady) return sharedHostReady;
+  const host = document.createElement("iframe");
+  host.hidden = true;
+  host.src = WORKER_HOST_URL;
+  sharedHostReady = new Promise<Window>((resolve, reject) => {
+    const cleanup = (): void => {
+      host.removeEventListener("load", handleLoad);
+      host.removeEventListener("error", handleError);
+    };
+    const handleLoad = (): void => {
+      cleanup();
+      const hostWindow = host.contentWindow;
+      if (hostWindow) {
+        resolve(hostWindow);
+      } else {
+        sharedHostReady = null;
+        host.remove();
+        reject(new Error("Log source host has no content window"));
+      }
+    };
+    const handleError = (): void => {
+      cleanup();
+      sharedHostReady = null;
+      host.remove();
+      reject(new Error("Unable to load the log source host"));
+    };
+    host.addEventListener("load", handleLoad);
+    host.addEventListener("error", handleError);
+  });
+  document.documentElement.append(host);
+  void sharedHostReady.catch(() => {});
+  return sharedHostReady;
+}
+
+/** Pre-warms the shared worker-host iframe and one standby WASM worker at document_start. */
+export function prewarmWorkerHost(): void {
+  void ensureWorkerHost();
+}
+
 /** An extension worker that owns one shared fetched log source. */
 export class LogSourceClient {
+  private readonly sourceId = `source-${++nextSourceId}`;
   private readonly hostReady: Promise<Window>;
+  readonly isLive: boolean;
 
   constructor(
     private readonly step: GitHubJobStep,
@@ -120,71 +167,58 @@ export class LogSourceClient {
     private readonly liveStream: LiveLogStream | null,
     private readonly signal: AbortSignal,
   ) {
-    this.hostReady = this.createHost();
+    this.isLive = liveStream !== null;
+    this.hostReady = this.initialize();
     void this.hostReady.catch(() => {});
   }
 
-  private createHost(): Promise<Window> {
-    const { signal } = this;
-    const host = document.createElement("iframe");
-    host.hidden = true;
-    host.src = WORKER_HOST_URL;
-    const ready = new Promise<Window>((resolve, reject) => {
-      const cleanupLoad = (): void => {
-        host.removeEventListener("load", handleLoad);
-        host.removeEventListener("error", handleError);
-      };
-      const handleLoad = (): void => {
-        cleanupLoad();
-        const hostWindow = host.contentWindow;
-        if (hostWindow) {
+  private async initialize(): Promise<Window> {
+    const { signal, sourceId } = this;
+    const hostWindow = await ensureWorkerHost();
+    if (signal.aborted) throw signal.reason;
+
+    hostWindow.postMessage(
+      {
+        sourceId,
+        type: "initialize-source",
+        step: this.step,
+        stepsUrl: this.stepsUrl,
+      } satisfies WorkerHostMessage,
+      WORKER_HOST_ORIGIN,
+    );
+
+    if (this.liveStream && this.step.id) {
+      this.liveStream.subscribeStepLog(
+        this.step.id,
+        (event) => {
           hostWindow.postMessage(
             {
-              type: "initialize-source",
-              step: this.step,
-              stepsUrl: this.stepsUrl,
-            } satisfies InitializeLogSourceMessage,
+              sourceId,
+              type: "append-live",
+              event,
+            } satisfies WorkerHostMessage,
             WORKER_HOST_ORIGIN,
           );
-          if (this.liveStream && this.step.id) {
-            this.liveStream.subscribeStepLog(
-              this.step.id,
-              (event) => {
-                hostWindow.postMessage(
-                  {
-                    type: "append-live",
-                    event,
-                  } satisfies AppendLiveLogMessage,
-                  WORKER_HOST_ORIGIN,
-                );
-              },
-              signal,
-            );
-          }
-          resolve(hostWindow);
-        } else {
-          signal.removeEventListener("abort", handleAbort);
-          host.remove();
-          reject(new Error("Log source host has no content window"));
-        }
-      };
-      const handleError = (): void => {
-        cleanupLoad();
-        signal.removeEventListener("abort", handleAbort);
-        host.remove();
-        reject(new Error("Unable to load the log source host"));
-      };
-      const handleAbort = (): void => {
-        cleanupLoad();
-        host.remove();
-        reject(signal.reason);
-      };
-      host.addEventListener("load", handleLoad);
-      host.addEventListener("error", handleError);
-      signal.addEventListener("abort", handleAbort, { once: true });
-    });
-    document.documentElement.append(host);
-    return ready;
+        },
+        signal,
+      );
+    }
+
+    signal.addEventListener(
+      "abort",
+      () => {
+        hostWindow.postMessage(
+          {
+            sourceId,
+            type: "dispose-source",
+          } satisfies WorkerHostMessage,
+          WORKER_HOST_ORIGIN,
+        );
+      },
+      { once: true },
+    );
+
+    return hostWindow;
   }
 
   async createView(
@@ -195,11 +229,16 @@ export class LogSourceClient {
     const view = new WorkerLogViewClient(channel.port2, listener);
     try {
       const hostWindow = await this.hostReady;
+      if (this.signal.aborted) {
+        view.close();
+        throw this.signal.reason;
+      }
       hostWindow.postMessage(
         {
+          sourceId: this.sourceId,
           type: "create-view",
           wrapColumns,
-        } satisfies CreateLogViewMessage,
+        } satisfies WorkerHostMessage,
         WORKER_HOST_ORIGIN,
         [channel.port1],
       );
@@ -209,6 +248,14 @@ export class LogSourceClient {
       throw error;
     }
   }
+}
+
+function createChunkElement(chunk: RenderedChunk): HTMLDivElement {
+  const chunkElement = document.createElement("div");
+  chunkElement.className = "gha-log-chunk";
+  chunkElement.style.containIntrinsicBlockSize = `auto ${chunk.estimatedHeight}px`;
+  chunkElement.innerHTML = chunk.html;
+  return chunkElement;
 }
 
 function applyRenderSplice(
@@ -227,11 +274,7 @@ function applyRenderSplice(
     element.children.item(splice.index)?.remove();
   }
   splice.chunks.forEach((chunk) => {
-    const chunkElement = document.createElement("div");
-    chunkElement.className = "gha-log-chunk";
-    chunkElement.style.containIntrinsicSize = `auto ${chunk.estimatedHeight}px`;
-    chunkElement.innerHTML = chunk.html;
-    fragment.append(chunkElement);
+    fragment.append(createChunkElement(chunk));
   });
   element.insertBefore(fragment, element.children.item(splice.index));
   element.className = "gha-log";
@@ -422,6 +465,8 @@ export class LogViewClient {
   private rendered = false;
   private wrapColumns: number;
   private readonly task: ScheduledLogLoad;
+  private pendingChunks: RenderedChunk[] = [];
+  private pendingFrame = 0;
 
   constructor(
     private readonly source: LogSourceClient,
@@ -437,7 +482,14 @@ export class LogViewClient {
     }
     this.wrapColumns = group.columns;
     group.views.add(this);
-    signal.addEventListener("abort", () => group.views.delete(this), { once: true });
+    signal.addEventListener(
+      "abort",
+      () => {
+        group.views.delete(this);
+        this.cancelPendingChunks();
+      },
+      { once: true },
+    );
     bindGroupToggle(
       this.element,
       host.shadowRoot,
@@ -463,12 +515,48 @@ export class LogViewClient {
     this.prioritizer.promote(this.task);
   }
 
+  flushPendingChunks(): void {
+    if (this.pendingFrame) {
+      window.cancelAnimationFrame(this.pendingFrame);
+      this.pendingFrame = 0;
+    }
+    if (this.pendingChunks.length === 0) return;
+    const fragment = document.createDocumentFragment();
+    for (const chunk of this.pendingChunks) {
+      fragment.append(createChunkElement(chunk));
+    }
+    this.pendingChunks = [];
+    this.element.append(fragment);
+  }
+
   createFullscreenView(
     scroller: HTMLElement,
     onEvent: (event: LogViewEvent) => void,
   ): FullscreenLogView {
     return new FullscreenLogView(this.source, scroller, this.host, onEvent);
   }
+
+  private cancelPendingChunks(): void {
+    if (this.pendingFrame) {
+      window.cancelAnimationFrame(this.pendingFrame);
+      this.pendingFrame = 0;
+    }
+    this.pendingChunks = [];
+  }
+
+  private readonly drainPendingChunks = (): void => {
+    this.pendingFrame = 0;
+    if (this.signal.aborted || this.pendingChunks.length === 0) return;
+    const batch = this.pendingChunks.splice(0, DEFERRED_CHUNKS_PER_FRAME);
+    const fragment = document.createDocumentFragment();
+    for (const chunk of batch) {
+      fragment.append(createChunkElement(chunk));
+    }
+    this.element.append(fragment);
+    if (this.pendingChunks.length > 0) {
+      this.pendingFrame = window.requestAnimationFrame(this.drainPendingChunks);
+    }
+  };
 
   private async load(): Promise<void> {
     try {
@@ -487,7 +575,27 @@ export class LogViewClient {
       return;
     }
     try {
-      applyRenderSplice(this.element, event);
+      this.flushPendingChunks();
+      if (
+        !this.rendered
+        && !this.source.isLive
+        && event.splice.index === 0
+        && event.splice.deleteCount === 0
+        && event.splice.chunks.length > INITIAL_SYNC_CHUNKS
+      ) {
+        applyRenderSplice(this.element, {
+          ...event,
+          splice: {
+            index: 0,
+            deleteCount: 0,
+            chunks: event.splice.chunks.slice(0, INITIAL_SYNC_CHUNKS),
+          },
+        });
+        this.pendingChunks = event.splice.chunks.slice(INITIAL_SYNC_CHUNKS);
+        this.pendingFrame = window.requestAnimationFrame(this.drainPendingChunks);
+      } else {
+        applyRenderSplice(this.element, event);
+      }
       this.listener?.(event);
       this.rendered = true;
       if (event.wrapColumns !== this.wrapColumns) {
