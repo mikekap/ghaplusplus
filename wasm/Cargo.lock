@@ -177,6 +177,7 @@ dependencies = [
  "ansi-to-html",
  "chrono",
  "console_error_panic_hook",
+ "futures-util",
  "html-escape",
  "js-sys",
  "reqwest",
