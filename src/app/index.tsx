@@ -212,6 +212,36 @@ export function prepareScrollRestoration(): void {
   }
 }
 
+function parseInitialSteps(logContainer: HTMLElement, jobCompleted: boolean): GitHubJobStep[] {
+  return Array.from(logContainer.querySelectorAll<HTMLElement>("check-step")).map((element) => {
+    const rawConclusion = element.getAttribute("data-conclusion")?.trim() ?? "";
+    const conclusion = rawConclusion && rawConclusion !== "null" ? rawConclusion : null;
+    const startedAt = element.getAttribute("data-started-at")?.trim() || undefined;
+    const completedAt = element.getAttribute("data-completed-at")?.trim() || undefined;
+    const logUrl = element.getAttribute("data-log-url")?.trim() || null;
+    const id = element.getAttribute("data-external-id")?.trim() || undefined;
+    const name = element.getAttribute("data-name")?.trim() || undefined;
+    const rawNumber = element.getAttribute("data-number");
+    const parsedNumber = rawNumber !== null ? Number(rawNumber) : Number.NaN;
+    const number = Number.isFinite(parsedNumber) ? parsedNumber : undefined;
+    const status = element.hasAttribute("data-in-progress")
+      ? "in_progress"
+      : conclusion !== null || completedAt !== undefined || jobCompleted
+        ? "completed"
+        : "queued";
+    return {
+      id,
+      name,
+      number,
+      status,
+      conclusion,
+      started_at: startedAt,
+      completed_at: completedAt,
+      log_url: logUrl,
+    };
+  });
+}
+
 export function mountJobLogApp(
   logContainer: HTMLElement,
   stepsUrl: string,
@@ -227,6 +257,7 @@ export function mountJobLogApp(
     scrollRestorationFloor = null;
   };
 
+  const initialSteps = parseInitialSteps(logContainer, liveStream === null);
   logContainer.replaceChildren();
   host.dataset.ghaPlusplusApp = "";
 
@@ -245,6 +276,7 @@ export function mountJobLogApp(
   root.render(
     <JobLogApp
       stepsUrl={stepsUrl}
+      initialSteps={initialSteps}
       liveStream={liveStream}
       actions={headerActions.container}
       sidebar={sidebarSlot.container}
