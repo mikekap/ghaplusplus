@@ -382,7 +382,7 @@ impl LogSource {
                     "Log range response did not provide a total length",
                 ));
             }
-            if length <= LOG_RANGE_BYTES && self.resolved_url.borrow().is_some() {
+            if length <= LOG_RANGE_BYTES {
                 let first_fut = async {
                     match front_response {
                         Some(response) => response.bytes().await.map_err(request_error).map(|b| b.to_vec()),
