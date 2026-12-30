@@ -10,6 +10,8 @@ use chrono::{DateTime, Utc};
 #[cfg(target_arch = "wasm32")]
 use crate::parser::{render_chunks_from, RenderedChunk, MIN_WRAP_COLUMNS};
 #[cfg(target_arch = "wasm32")]
+use futures_util::future::try_join_all;
+#[cfg(target_arch = "wasm32")]
 use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 #[cfg(target_arch = "wasm32")]
 use serde::Serialize;
@@ -22,6 +24,8 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(target_arch = "wasm32")]
 const LOG_RANGE_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+const PARALLEL_CHUNK_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContentRange {
@@ -104,6 +108,41 @@ pub fn parse_content_range(
         length: total,
         complete: start == 0 && end.checked_add(1) == Some(total),
     })
+}
+
+pub fn is_empty_unsatisfiable_range(content_range_header: Option<&str>) -> bool {
+    content_range_header.map(str::trim) == Some("bytes */0")
+}
+
+pub fn is_cacheable_blob_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let suffix = ".blob.core.windows.net";
+    host.len() > suffix.len()
+        && host.ends_with(suffix)
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+}
+
+/// Splits an inclusive `[start, end]` byte range into chunks of at most `chunk_size` bytes.
+pub fn split_range(start: u64, end: u64, chunk_size: u64) -> Vec<(u64, u64)> {
+    if start > end || chunk_size == 0 {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut cursor = start;
+    while cursor <= end {
+        let chunk_end = cursor.saturating_add(chunk_size - 1).min(end);
+        ranges.push((cursor, chunk_end));
+        match chunk_end.checked_add(1) {
+            Some(next) => cursor = next,
+            None => break,
+        }
+    }
+    ranges
 }
 
 /// Tracks fetched log lines and any leading partial line that straddles the
@@ -267,6 +306,7 @@ struct LiveLogEvent {
 pub struct LogSource {
     client: reqwest::Client,
     source_url: String,
+    resolved_url: RefCell<Option<String>>,
     backscroll: bool,
     step_started_at: Option<DateTime<Utc>>,
     fetched: Rc<RefCell<Option<LogData>>>,
@@ -294,6 +334,7 @@ impl LogSource {
         Self {
             client: reqwest::Client::new(),
             source_url,
+            resolved_url: RefCell::new(None),
             backscroll,
             step_started_at,
             fetched: Rc::new(RefCell::new(fetched)),
@@ -315,38 +356,57 @@ impl LogSource {
             return self.fetch_backscroll().await;
         }
 
-        // Azure's Actions log endpoint does not reliably honor suffix ranges.
-        // Probe from byte zero for the total length, then fetch an explicit tail.
-        let (front_range, front_bytes) = fetch_log_range(
-            &self.client,
-            &self.source_url,
-            format!("bytes=0-{}", LOG_RANGE_BYTES - 1),
-        )
-        .await?;
-        let length = if front_range.length == 0 {
-            front_bytes.len() as u64
-        } else {
-            front_range.length
-        };
+        // Azure's Actions log endpoint speaks HTTP/1.1 with ~1.5 MiB/s per-connection
+        // throttling and does not reliably honor suffix ranges.
+        // Request the first 512 KiB, inspect Content-Range on response headers, and
+        // cache the resolved Azure Blob SAS URL:
+        // - <= 512 KiB: read this single response directly.
+        // - 512 KiB .. 2 MiB: keep reading chunk 0 while fetching remaining 512 KiB
+        //   chunks in parallel from the cached Azure SAS URL.
+        // - > 2 MiB: drop the front response immediately (AbortGuard cancels the body)
+        //   and fetch the 2 MiB tail as parallel 512 KiB chunks directly from Azure.
+        let (front_range, front_response) = self
+            .send_range(&format!("bytes=0-{}", PARALLEL_CHUNK_BYTES - 1))
+            .await?;
 
         let (range, bytes) = if front_range.complete {
-            (front_range, front_bytes)
+            let bytes = match front_response {
+                Some(response) => response.bytes().await.map_err(request_error)?.to_vec(),
+                None => Vec::new(),
+            };
+            (front_range, bytes)
         } else {
+            let length = front_range.length;
             if length == 0 {
                 return Err(js_error(
                     "Log range response did not provide a total length",
                 ));
             }
-            fetch_log_range(
-                &self.client,
-                &self.source_url,
-                format!(
-                    "bytes={}-{}",
-                    length.saturating_sub(LOG_RANGE_BYTES),
-                    length - 1
-                ),
-            )
-            .await?
+            if length <= LOG_RANGE_BYTES {
+                let first_fut = async {
+                    match front_response {
+                        Some(response) => response.bytes().await.map_err(request_error).map(|b| b.to_vec()),
+                        None => Ok(Vec::new()),
+                    }
+                };
+                let rest_fut = self.fetch_parallel_range(PARALLEL_CHUNK_BYTES, length - 1);
+                let (mut first_bytes, (_, rest_bytes)) =
+                    futures_util::future::try_join(first_fut, rest_fut).await?;
+                first_bytes.extend_from_slice(&rest_bytes);
+                (
+                    ContentRange {
+                        start: 0,
+                        length,
+                        complete: true,
+                    },
+                    first_bytes,
+                )
+            } else {
+                drop(front_response);
+                let tail_start = length.saturating_sub(LOG_RANGE_BYTES);
+                let tail_end = length - 1;
+                self.fetch_parallel_range(tail_start, tail_end).await?
+            }
         };
 
         *self.fetched.borrow_mut() = Some(LogData::from_initial_range(range, &bytes));
@@ -368,17 +428,152 @@ impl LogSource {
             return Ok(());
         };
 
-        let (range, bytes) = fetch_log_range(
-            &self.client,
-            &self.source_url,
-            format!("bytes={range_start}-{range_end}"),
-        )
-        .await?;
+        let (range, bytes) = self.fetch_parallel_range(range_start, range_end).await?;
 
         let mut fetched_ref = self.fetched.borrow_mut();
         let fetched = fetched_ref.as_mut().expect("checked above");
         fetched.prepend_range(range, &bytes);
         Ok(())
+    }
+
+    async fn send_range(
+        &self,
+        range_value: &str,
+    ) -> Result<(ContentRange, Option<reqwest::Response>), JsValue> {
+        let cached = self.resolved_url.borrow().clone();
+        if let Some(url) = cached {
+            match send_log_range(&self.client, &url, range_value, false).await {
+                Ok((range, response, _)) => return Ok((range, response)),
+                Err(FetchRangeError::AuthExpired) => {
+                    *self.resolved_url.borrow_mut() = None;
+                }
+                Err(FetchRangeError::Fatal(error)) => return Err(error),
+            }
+        }
+
+        let (range, response, final_url) =
+            send_log_range(&self.client, &self.source_url, range_value, true)
+                .await
+                .map_err(FetchRangeError::into_js_value)?;
+        if final_url != self.source_url && is_cacheable_blob_url(&final_url) {
+            *self.resolved_url.borrow_mut() = Some(final_url);
+        }
+        Ok((range, response))
+    }
+
+    async fn fetch_range(&self, range_value: &str) -> Result<(ContentRange, Vec<u8>), JsValue> {
+        let (range, response) = self.send_range(range_value).await?;
+        let bytes = match response {
+            Some(response) => response.bytes().await.map_err(request_error)?.to_vec(),
+            None => Vec::new(),
+        };
+        Ok((range, bytes))
+    }
+
+    async fn fetch_parallel_range(
+        &self,
+        start: u64,
+        end: u64,
+    ) -> Result<(ContentRange, Vec<u8>), JsValue> {
+        let subranges = split_range(start, end, PARALLEL_CHUNK_BYTES);
+        let cached_url = self.resolved_url.borrow().clone();
+        if subranges.len() <= 1 || cached_url.is_none() {
+            return self.fetch_range(&format!("bytes={start}-{end}")).await;
+        }
+        let url = cached_url.expect("checked above");
+        let results = try_join_all(subranges.iter().map(|&(chunk_start, chunk_end)| {
+            let client = self.client.clone();
+            let url = url.clone();
+            async move {
+                let (range, response, _) = send_log_range(
+                    &client,
+                    &url,
+                    &format!("bytes={chunk_start}-{chunk_end}"),
+                    false,
+                )
+                .await?;
+                let bytes = match response {
+                    Some(response) => response
+                        .bytes()
+                        .await
+                        .map_err(|error| FetchRangeError::Fatal(request_error(error)))?
+                        .to_vec(),
+                    None => Vec::new(),
+                };
+                Ok::<_, FetchRangeError>((range, bytes))
+            }
+        }))
+        .await;
+
+        let parts = match results {
+            Ok(parts) => parts,
+            Err(FetchRangeError::AuthExpired) => {
+                // SAS expired; refresh via source_url on the first chunk, then fetch the rest.
+                *self.resolved_url.borrow_mut() = None;
+                let (first_start, first_end) = subranges[0];
+                let first = self
+                    .fetch_range(&format!("bytes={first_start}-{first_end}"))
+                    .await?;
+                let Some(refreshed_url) = self.resolved_url.borrow().clone() else {
+                    // Couldn't cache a direct blob URL; fall back to single request for the rest.
+                    let rest_start = first_end + 1;
+                    let (rest_range, rest_bytes) =
+                        self.fetch_range(&format!("bytes={rest_start}-{end}")).await?;
+                    let mut combined = first.1;
+                    combined.extend_from_slice(&rest_bytes);
+                    let length = rest_range.length.max(first.0.length);
+                    return Ok((
+                        ContentRange {
+                            start,
+                            length,
+                            complete: start == 0 && end.checked_add(1) == Some(length),
+                        },
+                        combined,
+                    ));
+                };
+                let rest = try_join_all(subranges[1..].iter().map(|&(chunk_start, chunk_end)| {
+                    let client = self.client.clone();
+                    let url = refreshed_url.clone();
+                    async move {
+                        let (range, response, _) = send_log_range(
+                            &client,
+                            &url,
+                            &format!("bytes={chunk_start}-{chunk_end}"),
+                            false,
+                        )
+                        .await
+                        .map_err(FetchRangeError::into_js_value)?;
+                        let bytes = match response {
+                            Some(response) => response.bytes().await.map_err(request_error)?.to_vec(),
+                            None => Vec::new(),
+                        };
+                        Ok::<_, JsValue>((range, bytes))
+                    }
+                }))
+                .await?;
+                let mut all = Vec::with_capacity(subranges.len());
+                all.push(first);
+                all.extend(rest);
+                all
+            }
+            Err(FetchRangeError::Fatal(error)) => return Err(error),
+        };
+
+        let total_len: usize = parts.iter().map(|(_, bytes)| bytes.len()).sum();
+        let mut combined = Vec::with_capacity(total_len);
+        let mut length = 0;
+        for (range, bytes) in parts {
+            length = length.max(range.length);
+            combined.extend_from_slice(&bytes);
+        }
+        Ok((
+            ContentRange {
+                start,
+                length,
+                complete: start == 0 && end.checked_add(1) == Some(length),
+            },
+            combined,
+        ))
     }
 
     async fn fetch_backscroll(&self) -> Result<(), JsValue> {
@@ -502,36 +697,80 @@ impl LogView {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn fetch_log_range(
+enum FetchRangeError {
+    AuthExpired,
+    Fatal(JsValue),
+}
+
+#[cfg(target_arch = "wasm32")]
+impl FetchRangeError {
+    fn into_js_value(self) -> JsValue {
+        match self {
+            Self::AuthExpired => js_error("Log request failed: authorization expired"),
+            Self::Fatal(error) => error,
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn send_log_range(
     client: &reqwest::Client,
     log_url: &str,
-    range_value: String,
-) -> Result<(ContentRange, Vec<u8>), JsValue> {
-    let response = client
-        .get(log_url)
-        .header(RANGE, range_value)
-        .fetch_credentials_include()
+    range_value: &str,
+    include_credentials: bool,
+) -> Result<(ContentRange, Option<reqwest::Response>, String), FetchRangeError> {
+    let mut request = client.get(log_url).header(RANGE, range_value);
+    if include_credentials {
+        request = request.fetch_credentials_include();
+    }
+    let response = request
         .send()
         .await
-        .map_err(request_error)?;
+        .map_err(|error| FetchRangeError::Fatal(request_error(error)))?;
 
-    if !response.status().is_success() {
-        let status = response.status();
+    let status = response.status();
+    let final_url = response.url().to_string();
+
+    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let content_range = response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok());
+        if is_empty_unsatisfiable_range(content_range) {
+            return Ok((
+                ContentRange {
+                    start: 0,
+                    length: 0,
+                    complete: true,
+                },
+                None,
+                final_url,
+            ));
+        }
+    }
+
+    if !status.is_success() {
+        if !include_credentials
+            && (status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN)
+        {
+            return Err(FetchRangeError::AuthExpired);
+        }
         let body = response.text().await.unwrap_or_default();
-        return Err(js_error(&format_response_error(
+        return Err(FetchRangeError::Fatal(js_error(&format_response_error(
             "Log request failed",
             &format!("HTTP {status}"),
             &body,
-        )));
+        ))));
     }
 
     let content_range_header = response
         .headers()
         .get(CONTENT_RANGE)
         .map(|value| {
-            value
-                .to_str()
-                .map_err(|error| js_error(&format!("Invalid Content-Range header: {error}")))
+            value.to_str().map_err(|error| {
+                FetchRangeError::Fatal(js_error(&format!("Invalid Content-Range header: {error}")))
+            })
         })
         .transpose()?;
     let content_length_header = response
@@ -542,12 +781,11 @@ async fn fetch_log_range(
     let range = parse_content_range(
         content_range_header,
         content_length_header,
-        response.status() == reqwest::StatusCode::OK,
+        status == reqwest::StatusCode::OK,
     )
-    .map_err(|error| js_error(&error))?;
+    .map_err(|error| FetchRangeError::Fatal(js_error(&error)))?;
 
-    let bytes = response.bytes().await.map_err(request_error)?.to_vec();
-    Ok((range, bytes))
+    Ok((range, Some(response), final_url))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -773,5 +1011,44 @@ mod tests {
         assert_eq!(lines[0].id, "1-1");
         assert_eq!(lines[0].line, "hi");
         assert!(parse_backscroll_body("not json").is_err());
+    }
+
+    #[test]
+    fn recognizes_empty_range_and_cacheable_azure_blob_urls() {
+        assert!(is_empty_unsatisfiable_range(Some("bytes */0")));
+        assert!(is_empty_unsatisfiable_range(Some(" bytes */0 ")));
+        assert!(!is_empty_unsatisfiable_range(Some("bytes */1024")));
+        assert!(!is_empty_unsatisfiable_range(None));
+
+        assert!(is_cacheable_blob_url(
+            "https://productionresultssa15.blob.core.windows.net/actions-results/abc.txt?sig=1"
+        ));
+        assert!(!is_cacheable_blob_url(
+            "http://productionresultssa15.blob.core.windows.net/actions-results/abc.txt"
+        ));
+        assert!(!is_cacheable_blob_url("https://blob.core.windows.net/abc"));
+        assert!(!is_cacheable_blob_url(
+            "https://evil.com@productionresultssa15.blob.core.windows.net/abc"
+        ));
+        assert!(!is_cacheable_blob_url("https://github.com/owner/repo/logs/1"));
+    }
+
+    #[test]
+    fn splits_ranges_into_512k_chunks() {
+        assert_eq!(split_range(0, 100, 512), vec![(0, 100)]);
+        assert_eq!(
+            split_range(0, 2 * 1024 * 1024 - 1, 512 * 1024),
+            vec![
+                (0, 524_287),
+                (524_288, 1_048_575),
+                (1_048_576, 1_572_863),
+                (1_572_864, 2_097_151),
+            ]
+        );
+        assert_eq!(
+            split_range(1000, 2100, 512),
+            vec![(1000, 1511), (1512, 2023), (2024, 2100)]
+        );
+        assert!(split_range(10, 5, 512).is_empty());
     }
 }
