@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isLiveStep, stepDuration, stepPresentation, type JobStep } from "./StepLogView";
 import type { FullscreenLogView } from "./worker-client";
 
@@ -64,6 +64,14 @@ export function StepLogDialog({
     viewRef.current?.resize(true);
   }, [timestampsShown]);
 
+  const handleLoadEarlier = useCallback(() => {
+    const view = viewRef.current;
+    if (!view || liveRef.current || fetchingPreviousRef.current || completeRef.current) return;
+    fetchingPreviousRef.current = true;
+    setFetchingPrevious(true);
+    view.fetchPrevious();
+  }, []);
+
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     const logSlot = logSlotRef.current;
@@ -75,13 +83,6 @@ export function StepLogDialog({
     completeRef.current = false;
     setFetchingPrevious(false);
     setState({ status: "loading" });
-
-    const triggerFetchPrevious = (): void => {
-      if (fetchingPreviousRef.current || completeRef.current) return;
-      fetchingPreviousRef.current = true;
-      setFetchingPrevious(true);
-      view.fetchPrevious();
-    };
 
     const view = baseView.createFullscreenView(scroller, (event) => {
       fetchingPreviousRef.current = false;
@@ -99,7 +100,7 @@ export function StepLogDialog({
           scroller.scrollTop = scroller.scrollHeight;
         } else if (!event.complete) {
           // Prefetch one chunk immediately so scrolling upward starts seamlessly.
-          triggerFetchPrevious();
+          handleLoadEarlier();
         }
       } else if (followingRef.current) {
         scroller.scrollTop = scroller.scrollHeight;
@@ -111,8 +112,8 @@ export function StepLogDialog({
     void view.load();
 
     const handleScroll = (): void => {
-      if (!completeRef.current && scroller.scrollTop < FETCH_PREVIOUS_THRESHOLD_PX) {
-        triggerFetchPrevious();
+      if (scroller.scrollTop < FETCH_PREVIOUS_THRESHOLD_PX) {
+        handleLoadEarlier();
       }
       if (liveRef.current) {
         const distanceFromBottom =
@@ -131,25 +132,18 @@ export function StepLogDialog({
       viewRef.current = null;
       view.close();
     };
-  }, [step.logView]);
+  }, [step.logView, handleLoadEarlier]);
 
   const title = step.name || `Step ${step.number ?? index + 1}`;
   const duration = stepDuration(step);
   const presentation = stepPresentation(step);
-
-  const handleLoadEarlier = (): void => {
-    if (fetchingPreviousRef.current || completeRef.current) return;
-    fetchingPreviousRef.current = true;
-    setFetchingPrevious(true);
-    viewRef.current?.fetchPrevious();
-  };
 
   const scrollToTop = (): void => {
     if (liveRef.current && followingRef.current) setFollowing(false);
     const scroller = scrollerRef.current;
     if (!scroller) return;
     scroller.scrollTop = 0;
-    if (!completeRef.current) handleLoadEarlier();
+    handleLoadEarlier();
   };
 
   const scrollToBottom = (): void => {
@@ -252,7 +246,9 @@ export function StepLogDialog({
         <div ref={scrollerRef} className="gha-dialog-body" tabIndex={-1}>
           {state.status === "ready" && !state.complete && (
             <div className="gha-dialog-top-status">
-              {fetchingPrevious ? (
+              {live ? (
+                <span className="gha-muted">Earlier logs will be available when this step completes.</span>
+              ) : fetchingPrevious ? (
                 <span className="gha-muted">Loading earlier logs…</span>
               ) : (
                 <button
