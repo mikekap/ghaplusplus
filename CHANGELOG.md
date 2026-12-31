@@ -2,6 +2,16 @@
 
 All notable changes to GHA++ are documented in this file.
 
+## [0.2.1] - 2026-12-31
+
+### Changed
+- **Performance improvements for large log loads** ([#23](https://github.com/mikekap/ghaplusplus/pull/23), [#25](https://github.com/mikekap/ghaplusplus/pull/25)): abort oversized front probes after reading headers, cache the resolved Azure Blob SAS URL to skip redundant redirects, split 2 MiB ranges into 4 × 512 KiB parallel requests, and bypass Chromium's HTTP cache (`no-store`) to avoid sparse cache lock stalls.
+- **Faster initial page startup & rendering** ([#24](https://github.com/mikekap/ghaplusplus/pull/24), [#25](https://github.com/mikekap/ghaplusplus/pull/25)): seed initial job steps from GitHub's SSR `<check-step>` elements, mount before `DOMContentLoaded` as soon as the log container finishes parsing, share one pre-warmed `worker-host` iframe with a continuously replenished standby WASM worker, and defer offscreen log chunks across animation frames for faster first paint.
+
+### Fixed
+- **Accurate `↓ End` scrolling with `content-visibility: auto`** ([#25](https://github.com/mikekap/ghaplusplus/pull/25)): keep the last two chunks out of `content-visibility: auto` and align wrap-column padding with CSS so jumping to the bottom lands on the true end even on heavily wrapped logs.
+- **Live step earlier-logs notice in fullscreen dialog** ([#26](https://github.com/mikekap/ghaplusplus/pull/26)): clarify that earlier logs become available once an in-progress step completes instead of attempting reverse pagination on live steps.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
