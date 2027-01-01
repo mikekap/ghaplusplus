@@ -1,8 +1,10 @@
 # GHA++
 
-A Chrome extension to make Github actions easier to use in the browser!
+GHA++ is a Chrome extension that brings native Ctrl+F and Cmd+F back to GitHub Actions logs and lets you open large logs in fullscreen.
 
-![Large log tail banner opening fullscreen](docs/screenshots/large-log-banner.png)
+[▶ Watch the 75-second demo on YouTube](https://youtu.be/EBIdoZk-GZ8) · [Install from the Chrome Web Store](https://chromewebstore.google.com/detail/gha++/dhpdanpjfagcbfkjcblfeiicloajfbgc)
+
+[![Watch GHA++ search a 53,000-line GitHub Actions log on YouTube](docs/screenshots/large-log-banner.png)](https://youtu.be/EBIdoZk-GZ8)
 
 <details>
 <summary>More screenshots</summary>
